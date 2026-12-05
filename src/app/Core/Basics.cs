@@ -19,6 +19,7 @@ public static class Paths
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Zapret" + "Hub");
 
     public static string ZapretDir => Path.Combine(Root, "zapret");
+    public static string Zapret2Dir => Path.Combine(Root, "zapret2");
     public static string ZapretBin => Path.Combine(ZapretDir, "bin");
     public static string ZapretLists => Path.Combine(ZapretDir, "lists");
     public static string ZapretUtils => Path.Combine(ZapretDir, "utils");
@@ -73,6 +74,8 @@ public sealed class AppSettings
 {
     public string? LastGoodStrategy { get; set; }
     public string? SelectedStrategy { get; set; }
+    public string? ZapretLegacyStrategy { get; set; }
+    public bool Zapret2PreferredInitialized { get; set; }
     public Dictionary<string, int> Scores { get; set; } = new();
     public DateTime? LastAutoPick { get; set; }
     public Dictionary<string, string> NetworkStrategies { get; set; } = new();
@@ -113,13 +116,23 @@ public sealed class AppSettings
         return new AppSettings();
     }
 
-    /// <summary>Старые авторские стратегии назывались «Hub · …», теперь «DAVL · …».</summary>
-    private static AppSettings Migrate(AppSettings s)
+    /// <summary>Сохраняет выборы и результаты при переименовании авторских стратегий.</summary>
+    internal static AppSettings Migrate(AppSettings s)
     {
-        static string? Fix(string? n) => n != null && n.StartsWith("Hub · ") ? "DAVL · " + n[6..] : n;
+        static string? Fix(string? n)
+        {
+            if (n?.StartsWith("Hub · ", StringComparison.OrdinalIgnoreCase) == true) return "kirill2281338 · " + n[6..];
+            if (n?.StartsWith("DAVL · ", StringComparison.OrdinalIgnoreCase) == true) return "kirill2281338 · " + n[7..];
+            return n;
+        }
         s.LastGoodStrategy = Fix(s.LastGoodStrategy);
         s.SelectedStrategy = Fix(s.SelectedStrategy);
-        s.Scores = s.Scores.ToDictionary(kv => Fix(kv.Key)!, kv => kv.Value);
+        s.ZapretLegacyStrategy = Fix(s.ZapretLegacyStrategy);
+        s.Scores = (s.Scores ?? new Dictionary<string, int>())
+            .GroupBy(kv => Fix(kv.Key)!, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Max(kv => kv.Value), StringComparer.OrdinalIgnoreCase);
+        s.NetworkStrategies = (s.NetworkStrategies ?? new Dictionary<string, string>())
+            .ToDictionary(kv => kv.Key, kv => Fix(kv.Value) ?? "", StringComparer.Ordinal);
         return s;
     }
 

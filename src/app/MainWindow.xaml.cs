@@ -85,11 +85,16 @@ public partial class MainWindow : Window
                 Updater.ImportLocalTg(_s);
             });
 
-            if (!ZapretEngine.IsInstalled)
+            if (!ZapretEngine.IsZapret2Installed)
             {
-                ZSub.Text = Lc("скачиваю запрет с github…");
-                var rel = await Updater.LatestZapretAsync();
-                if (rel != null) await Updater.InstallZapretAsync(rel, null, CancellationToken.None);
+                ZSub.Text = Lc("скачиваю запрет 2.0 с github…");
+                try { await Updater.InstallZapretAsync(Updater.InitialZapret2, null, CancellationToken.None); }
+                catch (Exception ex) { Log.Write("подготовка запрета 2.0: " + ex.Message); }
+            }
+            if (!File.Exists(Paths.Winws))
+            {
+                try { await Updater.InstallZapretAsync(Updater.LegacyZapret, null, CancellationToken.None); }
+                catch (Exception ex) { Log.Write("подготовка резервного запрета 1.x: " + ex.Message); }
             }
             if (!TgProxy.IsInstalled)
             {
@@ -116,6 +121,13 @@ public partial class MainWindow : Window
         }
 
         LoadStrategies();
+        if (!_s.Zapret2PreferredInitialized && ZapretEngine.IsZapret2Installed
+            && StrategyLoader.FindModern(_strategies, _s.SelectedStrategy) is { } preferred)
+        {
+            _s.ZapretLegacyStrategy ??= _s.SelectedStrategy;
+            _s.Zapret2PreferredInitialized = true;
+            SelectZapretStrategy(preferred);
+        }
         BuildServices();
         InitVpn();
         await RefreshStatusAsync();
@@ -127,7 +139,6 @@ public partial class MainWindow : Window
         if (_s.AutoStartTg && TgProxy.IsInstalled && !TgProxy.IsRunning)
             _ = SetTgAsync(true);
 
-        // Сначала обходим блокировку по IP (картинки Discord), чтобы тест стратегий видел рабочие адреса
         if (_s.EnabledServices.Contains("discord")) await FixIpBlocksAsync();
         if (_exiting) return;
 
@@ -137,7 +148,7 @@ public partial class MainWindow : Window
             else await SetZapretAsync(true);
         }
 
-        if (_s.CheckUpdatesOnStart) _ = CheckUpdatesAsync(silent: true);
+        if (!_exiting && _s.CheckUpdatesOnStart) _ = CheckUpdatesAsync(silent: true);
     }
 
     /// <summary>Картинки Discord: если провайдер закрыл адреса media.discordapp.net по IP, подставляем рабочий адрес через hosts.</summary>
@@ -153,7 +164,9 @@ public partial class MainWindow : Window
 
     private void LoadStrategies()
     {
-        _strategies = StrategyLoader.Load(Paths.ZapretDir);
+        _strategies = new List<Strategy>();
+        if (ZapretEngine.IsZapret2Installed) _strategies.AddRange(StrategyLoader.Load(Paths.Zapret2Dir, zapret2: true));
+        if (File.Exists(Paths.Winws)) _strategies.AddRange(StrategyLoader.Load(Paths.ZapretDir));
         _suppressUi = true;
         StrategyBox.ItemsSource = _strategies;
         var name = ZapretEngine.RunningStrategy ?? _s.SelectedStrategy ?? _s.LastGoodStrategy;
@@ -171,7 +184,11 @@ public partial class MainWindow : Window
         if (_zBusy) { ZPower.IsChecked = ZapretEngine.IsRunning; return; }
         bool want = ZPower.IsChecked == true;
         ZPower.IsChecked = !want; // визуально переключим после результата
-        if (want && Selected == null) { await AutoPickAsync(false); return; }
+        if (want && Selected == null)
+        {
+            if (ConfirmStrategyTest()) await AutoPickAsync(false);
+            return;
+        }
         await SetZapretAsync(want);
     }
 
@@ -188,6 +205,23 @@ public partial class MainWindow : Window
                 if (st == null) { Toast("нет стратегий: обновите запрет во вкладке «обновления»."); return; }
                 ZSub.Text = Lc($"запускаю «{st.Name}»…");
                 var err = await ZapretEngine.StartAsync(st, _s);
+                if (err != null && st.IsZapret2 && !ZapretEngine.IsRunning)
+                {
+                    var legacy = FindLegacyZapretStrategy(st.Name);
+                    if (legacy != null)
+                    {
+                        var legacyError = await ZapretEngine.StartAsync(legacy, _s);
+                        if (legacyError == null)
+                        {
+                            Toast($"запрет 2.0: {err}. восстановлен запрет 1.x.");
+                            Log.Write($"откат с запрета 2.0: {err}");
+                            SelectZapretStrategy(legacy);
+                            st = legacy;
+                            err = null;
+                        }
+                        else err += $"; откат на 1.x: {legacyError}";
+                    }
+                }
                 if (err != null) { Toast(err); Log.Write(err); }
                 else
                 {
@@ -216,6 +250,7 @@ public partial class MainWindow : Window
     {
         if (_suppressUi || Selected == null) return;
         _s.SelectedStrategy = Selected.Name;
+        if (!Selected.IsZapret2) _s.ZapretLegacyStrategy = Selected.Name;
         _s.Save();
         if (ZapretEngine.IsRunning && !_zBusy && ZapretEngine.RunningStrategy != Selected.Name)
         {
@@ -223,9 +258,21 @@ public partial class MainWindow : Window
         }
     }
 
+    private bool ConfirmStrategyTest()
+    {
+        const string title = "Перед тестом стратегий";
+        const string text = "Перед тестом выключите VPN, прокси и другие запущенные копии Zapret, если они включены. " +
+            "Zapret, включённый в этом «Обходе», выключать не нужно. Программа не меняет настройки VPN или прокси.";
+        var result = IsVisible
+            ? MessageBox.Show(this, text, title, MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel)
+            : MessageBox.Show(text, title, MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
+        return result == MessageBoxResult.OK;
+    }
+
     private async void Pick_Click(object sender, RoutedEventArgs e)
     {
         if (_testBusy) { _cts?.Cancel(); return; }
+        if (_zBusy || !ConfirmStrategyTest()) return;
         await AutoPickAsync(full: false, forcePerfect: true);
     }
 
@@ -363,9 +410,10 @@ public partial class MainWindow : Window
 
     private async void TestCurrent_Click(object sender, RoutedEventArgs e)
     {
-        if (_testBusy) return;
+        if (_testBusy || _zBusy) return;
         var targets = ServiceCatalog.Targets(_s);
         if (targets.Count == 0) { Toast("включите хотя бы один сервис во вкладке «сервисы»."); return; }
+        if (!ConfirmStrategyTest()) return;
         _testBusy = true;
         _cts = new CancellationTokenSource();
         SetTestingUi(true);
@@ -403,7 +451,11 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void TestAll_Click(object sender, RoutedEventArgs e) => await AutoPickAsync(full: true);
+    private async void TestAll_Click(object sender, RoutedEventArgs e)
+    {
+        if (_testBusy || _zBusy || !ConfirmStrategyTest()) return;
+        await AutoPickAsync(full: true);
+    }
 
     private void Stop_Click(object sender, RoutedEventArgs e) => _cts?.Cancel();
 
@@ -613,17 +665,23 @@ public partial class MainWindow : Window
 
     private void UpdateVersionTexts()
     {
-        var zl = ZapretEngine.LocalVersion() ?? "—";
+        var latestIs2 = Updater.IsZapret2(_zRel?.Version);
+        var localForUpdate = ZapretEngine.LocalVersion(latestIs2);
+        var legacyLocal = ZapretEngine.LocalVersion();
+        var modernLocal = ZapretEngine.LocalVersion(zapret2: true);
+        var zl = string.Join(" / ", new[] { modernLocal, legacyLocal }.OfType<string>());
+        if (zl.Length == 0) zl = "—";
         ZVer.Text = Lc($"установлено: {zl}   ·   на github: {_zRel?.Version ?? "—"}");
         TVer.Text = Lc($"установлено: {_s.TgVersion ?? "—"}   ·   на github: {_tRel?.Version ?? "—"}");
-        bool zNew = _zRel != null && Updater.IsNewer(_zRel.Version, ZapretEngine.LocalVersion());
+        bool zNew = _zRel != null && Updater.IsNewer(_zRel.Version, localForUpdate);
         bool tNew = _tRel != null && Updater.IsNewer(_tRel.Version, _s.TgVersion);
         ZUpdBtn.IsEnabled = _zRel?.AssetUrl != null && (zNew || !ZapretEngine.IsInstalled);
         TUpdBtn.IsEnabled = _tRel?.AssetUrl != null && (tNew || !TgProxy.IsInstalled);
         ZUpdBtn.Content = ZapretEngine.IsInstalled ? (zNew ? "обновить" : "актуально") : "скачать";
         TUpdBtn.Content = TgProxy.IsInstalled ? (tNew ? "обновить" : "актуально") : "скачать";
         bool coresNew = UpdateCoreTexts();
-        UpdDot.Visibility = zNew || tNew || coresNew ? Visibility.Visible : Visibility.Collapsed;
+        bool appNew = UpdateAppVersionText();
+        UpdDot.Visibility = appNew || zNew || tNew || coresNew ? Visibility.Visible : Visibility.Collapsed;
         VersionText.Text = Lc($"запрет {zl} · прокси {_s.TgVersion ?? "—"}");
     }
 
@@ -633,7 +691,8 @@ public partial class MainWindow : Window
         var tt = Updater.LatestTgAsync();
         var xt = VpnEngine.LatestXrayAsync();
         var st = VpnEngine.LatestSingBoxAsync();
-        await Task.WhenAll(zt, tt, xt, st);
+        var appTask = CheckAppReleaseAsync();
+        await Task.WhenAll(zt, tt, xt, st, appTask);
         _zRel = zt.Result ?? _zRel;
         _tRel = tt.Result ?? _tRel;
         _xRel = xt.Result ?? _xRel;
@@ -641,13 +700,14 @@ public partial class MainWindow : Window
         UpdateVersionTexts();
         if (!silent)
         {
-            if (_zRel == null && _tRel == null) Toast("github недоступен. включите запрет и попробуйте снова.");
-            else if (UpdDot.Visibility == Visibility.Visible) Toast("есть обновления.");
+            if (UpdDot.Visibility == Visibility.Visible) Toast("есть обновления.");
+            else if (_zRel == null && _tRel == null && !HasAppRelease) Toast("не удалось проверить обновления на github.");
+            else if (_appCheckFailed) Toast("не удалось проверить версию обхода на github.");
             else Toast("всё обновлено.");
         }
         else if (UpdDot.Visibility == Visibility.Visible)
         {
-            _tray?.ShowBalloonTip(4000, "обход", "доступны обновления запрета, прокси или ядра vpn.", System.Windows.Forms.ToolTipIcon.Info);
+            _tray?.ShowBalloonTip(4000, "обход", "доступны обновления обхода или его компонентов.", System.Windows.Forms.ToolTipIcon.Info);
         }
     }
 
@@ -656,7 +716,8 @@ public partial class MainWindow : Window
     private async void ZUpdate_Click(object sender, RoutedEventArgs e)
     {
         if (_zRel == null || _testBusy || _zBusy) return;
-        bool wasOn = ZapretEngine.IsRunning;
+        var previousStrategy = ZapretEngine.RunningStrategy;
+        bool wasOn = previousStrategy != null;
         _zBusy = true;
         ZUpdBtn.IsEnabled = false;
         ZUpdBarHost.Visibility = Visibility.Visible;
@@ -667,7 +728,63 @@ public partial class MainWindow : Window
             var prog = new Progress<double>(v => ZUpdBar.Width = ((FrameworkElement)ZUpdBar.Parent).ActualWidth * v);
             await Updater.InstallZapretAsync(_zRel, prog, CancellationToken.None);
             LoadStrategies();
-            Toast($"запрет обновлён до {_zRel.Version}.");
+            if (Updater.IsZapret2(_zRel.Version))
+            {
+                var wanted = previousStrategy ?? _s.SelectedStrategy;
+                var modern = StrategyLoader.FindModern(_strategies, wanted);
+                if (wanted is not null && _strategies.Any(x => !x.IsZapret2 && x.Name == wanted))
+                    _s.ZapretLegacyStrategy = wanted;
+                if (modern is not null && wasOn)
+                {
+                    string? deferred = null;
+                    var failure = await ZapretEngine.StartAsync(modern, _s);
+                    if (failure == null)
+                    {
+                        var targets = ServiceCatalog.Targets(_s);
+                        if (targets.Count > 0)
+                        {
+                            if (VpnEngine.IsRunning)
+                                deferred = "отключите VPN и проверьте текущую стратегию вручную.";
+                            else
+                            {
+                                var result = await Tester.RunAsync(targets, 4, CancellationToken.None);
+                                if (result.Passed == 0) failure = "проверка соединения не прошла";
+                            }
+                        }
+                        else deferred = "не выбраны сервисы для проверки.";
+                    }
+                    if (failure != null)
+                    {
+                        await ZapretEngine.StopAsync();
+                        var legacy = FindLegacyZapretStrategy(wanted);
+                        if (legacy is not null)
+                        {
+                            var rollback = await ZapretEngine.StartAsync(legacy, _s);
+                            if (rollback is null)
+                            {
+                                SelectZapretStrategy(legacy);
+                                Toast($"запрет 2.0 не прошёл проверку: {failure}. восстановлен запрет 1.x.");
+                            }
+                            else Toast($"запрет 2.0: {failure}. откат не удался: {rollback}");
+                        }
+                        else Toast($"запрет 2.0: {failure}. запасной 1.x не установлен.");
+                        wasOn = false;
+                    }
+                    else
+                    {
+                        SelectZapretStrategy(modern);
+                        Toast(deferred == null ? $"запрет {_zRel.Version} запущен, проверка соединения прошла."
+                            : $"запрет {_zRel.Version} запущен, сетевой тест отложен: {deferred}");
+                        wasOn = false;
+                    }
+                }
+                else if (modern is not null)
+                {
+                    SelectZapretStrategy(modern);
+                    Toast($"запрет {_zRel.Version} установлен. он будет использован при включении.");
+                }
+            }
+            else Toast($"запрет обновлён до {_zRel.Version}.");
         }
         catch (Exception ex) { Toast("обновление не удалось: " + ex.Message); Log.Write("обновление запрета: " + ex); }
         finally
@@ -679,6 +796,25 @@ public partial class MainWindow : Window
         }
         if (wasOn) await SetZapretAsync(true);
         else await RefreshStatusAsync();
+    }
+
+    private Strategy? FindLegacyZapretStrategy(string? wanted)
+    {
+        if (wanted?.StartsWith("2.0 · ", StringComparison.Ordinal) == true) wanted = wanted[6..];
+        var legacy = _strategies.Where(x => !x.IsZapret2).ToList();
+        return legacy.FirstOrDefault(x => x.Name == _s.ZapretLegacyStrategy)
+            ?? legacy.FirstOrDefault(x => x.Name == wanted)
+            ?? legacy.FirstOrDefault();
+    }
+
+    private void SelectZapretStrategy(Strategy strategy)
+    {
+        _suppressUi = true;
+        try { StrategyBox.SelectedItem = strategy; }
+        finally { _suppressUi = false; }
+        _s.SelectedStrategy = strategy.Name;
+        if (!strategy.IsZapret2) _s.ZapretLegacyStrategy = strategy.Name;
+        _s.Save();
     }
 
     private async void TUpdate_Click(object sender, RoutedEventArgs e)
@@ -950,7 +1086,10 @@ public partial class MainWindow : Window
         var tItem = menu.Items.Add("", null, async (_, _) => await SetTgAsync(!TgProxy.IsRunning));
         var vItem = menu.Items.Add("", null, async (_, _) => await VpnConnectAsync(!VpnEngine.IsRunning));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-        menu.Items.Add("подобрать стратегию", null, async (_, _) => await AutoPickAsync(false, true));
+        menu.Items.Add("подобрать стратегию", null, async (_, _) =>
+        {
+            if (!_zBusy && !_testBusy && ConfirmStrategyTest()) await AutoPickAsync(false, true);
+        });
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add("выход (выключить всё)", null, async (_, _) => await ExitAsync());
 

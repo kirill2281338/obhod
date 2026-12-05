@@ -20,8 +20,8 @@
 **Запрет** (на основе [zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube) и [zapret](https://github.com/bol-van/zapret))
 - Открывает YouTube, Discord, сайты на Cloudflare и другие сервисы без VPN.
 - Сам перебирает стратегии и выбирает ту, что работает у вашего провайдера. Последняя удачная запоминается, поэтому при следующем запуске всё включается за пару секунд.
-- Кроме штатных стратегий Flowseal есть собственные стратегии с подписью **DAVL**.
-- Тест прямо в программе: TLS 1.2, TLS 1.3 и загрузка 64 КБ, чтобы поймать «заморозку» соединения на 16–20 КБ.
+- Запрет 2.0 используется первым. Старый 1.x и авторские стратегии **kirill2281338** доступны как запасной вариант в списке стратегий.
+- Штатный тест проверяет текущую стратегию или перебирает стратегии по одной. Перед ручным запуском «Обход» предупреждает: выключите VPN, прокси и другие копии Zapret, если они включены. Сам «Обход» их не отключает.
 - Готовый список сервисов с логотипами (Discord, YouTube, Twitch, X, Instagram, WhatsApp, Telegram Web, Roblox и другие) и добавление своих доменов.
 - Если провайдер блокирует по IP сервер картинок Discord, программа находит рабочий адрес и прописывает его в `hosts`.
 
@@ -114,18 +114,20 @@ cd src\app
 dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o ..\..\publish\app
 ```
 
-Установщик (`src\Setup`, .NET Framework 4.8) встраивает `payload.zip` с папками `app\` (`obhod.exe`) и `data\zapret\` (копия zapret-discord-youtube):
+Установщик (`src\Setup`, .NET Framework 4.8) собирается из корня:
 
 ```powershell
-cd src\Setup
-dotnet build -c Release -o ..\..\publish\setup
+.\build.ps1
 ```
+
+Сборка GitHub включает сам «Обход». Комплекты Zapret скачиваются при первом запуске из официальных релизов Flowseal с проверкой SHA-256. Установленные папки и списки не затираются.
+Во вкладке **«обновления»** видны версии самого «Обхода» и его компонентов; установка новой версии запускается только по подтверждению пользователя.
 
 Ключи установщика: `/silent` (тихая установка или обновление), `/uninstall`, `/selftest` (проверка загрузок без установки).
 
 ## Благодарности и лицензии
 
-Код программы и установщика распространяется по лицензии MIT, см. [LICENSE](LICENSE). Автор: **DAVL**.
+Код программы и установщика распространяется по лицензии MIT, см. [LICENSE](LICENSE). Автор: **kirill2281338**.
 
 Программа использует и скачивает сторонние проекты, у которых свои лицензии. Список: [THIRD_PARTY.md](THIRD_PARTY.md). Огромное спасибо авторам [zapret](https://github.com/bol-van/zapret), [zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube), [tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy), [Xray](https://github.com/XTLS/Xray-core), [sing-box](https://github.com/SagerNet/sing-box) и [WinDivert](https://github.com/basil00/WinDivert).
 

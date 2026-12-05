@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.IO.Compression;
 using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
@@ -11,7 +10,7 @@ using System.Threading.Tasks;
 
 namespace Obhod.Core;
 
-public sealed record ReleaseInfo(string Version, string? AssetUrl, string? PageUrl);
+public sealed record ReleaseInfo(string Version, string? AssetUrl, string? PageUrl, string? Digest = null);
 
 public static class Updater
 {
@@ -51,22 +50,28 @@ public static class Updater
         using var doc = JsonDocument.Parse(json);
         var r = doc.RootElement;
         var tag = r.GetProperty("tag_name").GetString() ?? "";
-        string? asset = null;
+        string? asset = null, digest = null;
         if (r.TryGetProperty("assets", out var assets))
             foreach (var a in assets.EnumerateArray())
             {
                 var name = a.GetProperty("name").GetString() ?? "";
-                if (assetFilter(name)) { asset = a.GetProperty("browser_download_url").GetString(); break; }
+                if (assetFilter(name))
+                {
+                    asset = a.GetProperty("browser_download_url").GetString();
+                    digest = a.TryGetProperty("digest", out var d) ? d.GetString() : null;
+                    break;
+                }
             }
         var page = r.TryGetProperty("html_url", out var hu) ? hu.GetString() : null;
-        return new ReleaseInfo(tag.TrimStart('v', 'V'), asset, page);
+        return new ReleaseInfo(tag.TrimStart('v', 'V'), asset, page, digest);
     }
 
     public static async Task<ReleaseInfo?> LatestZapretAsync(CancellationToken ct = default)
     {
         try
         {
-            return await Retry(() => LatestFromApi(ZapretRepo, n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase), ct));
+            return await Retry(() => LatestFromApi(ZapretRepo, n => n.StartsWith("zapret-discord-youtube-", StringComparison.OrdinalIgnoreCase) &&
+                            n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase), ct));
         }
         catch (Exception ex)
         {
@@ -137,54 +142,40 @@ public static class Updater
         if (new FileInfo(dest).Length < 1024) throw new IOException("скачанный файл подозрительно мал.");
     }
 
-    /// <summary>Пользовательские файлы, которые сохраняются при обновлении запрета.</summary>
-    private static readonly string[] KeepFiles =
-    {
-        @"lists\list-general-user.txt", @"lists\list-exclude-user.txt", @"lists\ipset-exclude-user.txt",
-        @"utils\game_filter.enabled", @"utils\check_updates.enabled",
-    };
+    // Versions used on initial installation; subsequent updates are offered from the latest GitHub release.
+    public static ReleaseInfo InitialZapret2 { get; } = FlowsealPackage("2.0.0",
+        "d684dd566ff286a4c4fc5615e06455058859f01e98142e2853468a9509ac3d70");
+    public static ReleaseInfo LegacyZapret { get; } = FlowsealPackage("1.10.4",
+        "291af673bd0238506f9548e0e94ca0abf244000f4c9a06960544fb01c5f97b34");
+
+    private static ReleaseInfo FlowsealPackage(string version, string digest) => new(version,
+        $"https://github.com/{ZapretRepo}/releases/download/{version}/zapret-discord-youtube-{version}.zip",
+        $"https://github.com/{ZapretRepo}/releases/tag/{version}", "sha256:" + digest);
+
+    public static bool IsZapret2(string? version) => Version.TryParse(version, out var v) && v.Major >= 2;
 
     public static async Task InstallZapretAsync(ReleaseInfo rel, IProgress<double>? progress, CancellationToken ct)
     {
         if (rel.AssetUrl == null) throw new InvalidOperationException("в релизе нет zip-архива.");
         Paths.Ensure();
-        var zip = Path.Combine(Paths.TempDir, $"zapret-{rel.Version}.zip");
-        var unpack = Path.Combine(Paths.TempDir, "zapret-unpack");
-        await Retry(async () => { await Download(rel.AssetUrl, zip, progress, ct); return true; });
-
-        if (Directory.Exists(unpack)) Directory.Delete(unpack, true);
-        ZipFile.ExtractToDirectory(zip, unpack);
-        var root = FindZapretRoot(unpack) ?? throw new InvalidDataException("в архиве не найден bin\\winws.exe.");
-
-        var saved = new Dictionary<string, byte[]>();
-        foreach (var f in KeepFiles)
-        {
-            var p = Path.Combine(Paths.ZapretDir, f);
-            if (File.Exists(p)) saved[f] = await File.ReadAllBytesAsync(p, ct);
-        }
-
-        await ZapretEngine.StopAsync();
-        await Task.Delay(300, ct);
-        var old = Paths.ZapretDir + ".old";
-        if (Directory.Exists(old)) Directory.Delete(old, true);
-        if (Directory.Exists(Paths.ZapretDir)) Directory.Move(Paths.ZapretDir, old);
+        var modern = IsZapret2(rel.Version);
+        var target = modern ? Paths.Zapret2Dir : Paths.ZapretDir;
+        var staging = Path.Combine(Paths.TempDir, "zapret-" + Guid.NewGuid().ToString("N"));
+        var zip = Path.Combine(staging, "package.zip");
+        Directory.CreateDirectory(staging);
         try
         {
-            Directory.Move(root, Paths.ZapretDir);
+            await Retry(async () => { await Download(rel.AssetUrl, zip, progress, ct); return true; });
+            await ZapretPackage.InstallAsync(zip, Path.Combine(staging, "unpack"), target, Paths.ZapretDir, modern,
+                rel.Digest, async () =>
+                {
+                    await ZapretEngine.StopAsync();
+                    if (ZapretEngine.IsRunning)
+                        throw new InvalidOperationException("сначала остановите внешний winws или winws2.");
+                }, ct);
+            Log.Write($"запрет обновлён до {rel.Version}");
         }
-        catch
-        {
-            if (Directory.Exists(old) && !Directory.Exists(Paths.ZapretDir)) Directory.Move(old, Paths.ZapretDir);
-            throw;
-        }
-        foreach (var (f, bytes) in saved)
-        {
-            var p = Path.Combine(Paths.ZapretDir, f);
-            Directory.CreateDirectory(Path.GetDirectoryName(p)!);
-            await File.WriteAllBytesAsync(p, bytes, ct);
-        }
-        TryDelete(old); TryDelete(unpack); TryDeleteFile(zip);
-        Log.Write($"запрет обновлён до {rel.Version}");
+        finally { TryDelete(staging); }
     }
 
     public static async Task InstallTgAsync(ReleaseInfo rel, IProgress<double>? progress, CancellationToken ct)
@@ -203,17 +194,6 @@ public static class Updater
         if (wasRunning) await TgProxy.StartAsync();
     }
 
-    private static string? FindZapretRoot(string dir)
-    {
-        if (File.Exists(Path.Combine(dir, "bin", "winws.exe"))) return dir;
-        foreach (var d in Directory.GetDirectories(dir))
-        {
-            var r = FindZapretRoot(d);
-            if (r != null) return r;
-        }
-        return null;
-    }
-
     private static void TryDelete(string dir) { try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { } }
     private static void TryDeleteFile(string f) { try { if (File.Exists(f)) File.Delete(f); } catch { } }
 
@@ -221,7 +201,7 @@ public static class Updater
 
     public static bool ImportLocalZapret()
     {
-        if (ZapretEngine.IsInstalled) return true;
+        if (File.Exists(Paths.Winws)) return true;
         foreach (var src in ZapretCandidates())
         {
             try

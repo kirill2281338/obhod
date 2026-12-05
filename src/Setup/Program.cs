@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -745,7 +745,7 @@ namespace ObhodSetup
             {
                 k.SetValue("DisplayName", "обход");
                 k.SetValue("DisplayVersion", Program.Version);
-                k.SetValue("Publisher", "DAVL");
+                k.SetValue("Publisher", "kirill2281338");
                 k.SetValue("DisplayIcon", exe);
                 k.SetValue("InstallLocation", dir);
                 k.SetValue("UninstallString", "\"" + uninst + "\" /uninstall");
@@ -760,7 +760,8 @@ namespace ObhodSetup
         {
             report("останавливаю программу, запрет и прокси…", 0.1);
             Kill("obhod"); Kill(Program.LegacyName);
-            Kill("winws");
+            KillManagedEngine("winws", Path.Combine(Program.DataDir, "zapret", "bin", "winws.exe"));
+            KillManagedEngine("winws2", Path.Combine(Program.DataDir, "zapret2", "bin", "winws2.exe"));
             Kill("TgWsProxy_windows");
             RunHidden("schtasks.exe", "/delete /f /tn \"obhod\"");
             RunHidden("schtasks.exe", "/delete /f /tn \"" + Program.LegacyName + "\"");
@@ -930,6 +931,22 @@ namespace ObhodSetup
         {
             Process.Start(new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 3 > nul & rmdir /s /q \"" + Program.InstallDir + "\"")
             { CreateNoWindow = true, UseShellExecute = false, WorkingDirectory = Path.GetTempPath() });
+        }
+
+        private static void KillManagedEngine(string name, string expectedPath)
+        {
+            foreach (var process in Process.GetProcessesByName(name))
+                using (process)
+                {
+                    try
+                    {
+                        if (process.HasExited || !string.Equals(process.MainModule?.FileName, expectedPath, StringComparison.OrdinalIgnoreCase)) continue;
+                        process.Kill();
+                        process.WaitForExit(4000);
+                    }
+                    catch (InvalidOperationException) { }
+                    catch (System.ComponentModel.Win32Exception ex) { Program.Log("stop managed engine: " + ex.Message); }
+                }
         }
 
         private static void Kill(string name)

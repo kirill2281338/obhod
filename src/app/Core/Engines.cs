@@ -21,13 +21,16 @@ public static class ZapretEngine
     {
         get
         {
-            var ps = Process.GetProcessesByName("winws");
-            foreach (var p in ps) p.Dispose();
-            return ps.Length > 0;
+            bool running = false;
+            foreach (var name in new[] { "winws", "winws2" })
+                foreach (var p in Process.GetProcessesByName(name))
+                    using (p) { running = true; }
+            return running;
         }
     }
 
-    public static bool IsInstalled => File.Exists(Paths.Winws);
+    public static bool IsInstalled => File.Exists(Paths.Winws) || IsZapret2Installed;
+    public static bool IsZapret2Installed => File.Exists(Path.Combine(Paths.Zapret2Dir, "bin", "winws2.exe"));
 
     public static async Task StopAsync()
     {
@@ -50,15 +53,21 @@ public static class ZapretEngine
     /// <summary>Запускает winws с параметрами стратегии. Возвращает текст ошибки или null при успехе.</summary>
     public static async Task<string?> StartAsync(Strategy s, AppSettings settings)
     {
-        if (!IsInstalled) return "не найден winws.exe. обновите запрет во вкладке «обновления».";
+        var root = s.IsZapret2 ? Paths.Zapret2Dir : Paths.ZapretDir;
+        var bin = Path.Combine(root, "bin");
+        var executable = s.IsZapret2 ? "winws2.exe" : "winws.exe";
+        var binaryPath = Path.Combine(bin, executable);
+        if (!File.Exists(binaryPath)) return $"не найден {executable}. обновите запрет во вкладке «обновления».";
         await StopAsync();
-        if (IsRunning) return "winws запущен вне программы. остановите его перед запуском запрета здесь.";
-        ServiceCatalog.WriteUserList(settings);
+        if (IsRunning) return "winws или winws2 запущен вне программы. остановите его перед запуском запрета здесь.";
+        ServiceCatalog.WriteUserList(settings, Path.Combine(root, "lists"));
 
-        var args = StrategyLoader.Expand(s.ArgsTemplate, settings);
-        var psi = new ProcessStartInfo(Paths.Winws, args)
+        var args = StrategyLoader.Expand(s.ArgsTemplate, settings, root);
+        if (Regex.IsMatch(args, @"%[A-Za-z][A-Za-z0-9_]*%"))
+            return "стратегия содержит неподдерживаемые параметры батника.";
+        var psi = new ProcessStartInfo(binaryPath, args)
         {
-            WorkingDirectory = Paths.ZapretBin,
+            WorkingDirectory = bin,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
@@ -78,7 +87,7 @@ public static class ZapretEngine
         {
             p = Process.Start(psi)!;
         }
-        catch (Exception ex) { return "не удалось запустить winws.exe: " + ex.Message; }
+        catch (Exception ex) { return $"не удалось запустить {executable}: {ex.Message}"; }
 
         p.OutputDataReceived += (_, e) => Collect(e.Data);
         p.ErrorDataReceived += (_, e) => Collect(e.Data);
@@ -94,7 +103,7 @@ public static class ZapretEngine
             lock (tail) text = string.Join(" | ", tail.TakeLast(4));
             var code = SafeExit(p);
             p.Dispose();
-            return $"winws завершился (код {code}): {text}";
+            return $"{executable} завершился (код {code}): {text}";
         }
         try { p.PriorityClass = ProcessPriorityClass.AboveNormal; } catch { }
         _proc = p;
@@ -104,11 +113,11 @@ public static class ZapretEngine
 
     private static string SafeExit(Process p) { try { return p.ExitCode.ToString(); } catch { return "?"; } }
 
-    public static string? LocalVersion()
+    public static string? LocalVersion(bool zapret2 = false)
     {
         try
         {
-            var svc = Path.Combine(Paths.ZapretDir, "service.bat");
+            var svc = Path.Combine(zapret2 ? Paths.Zapret2Dir : Paths.ZapretDir, "service.bat");
             if (!File.Exists(svc)) return null;
             var m = Regex.Match(File.ReadAllText(svc), "LOCAL_VERSION=([0-9][0-9A-Za-z.\\-]*)");
             return m.Success ? m.Groups[1].Value : null;

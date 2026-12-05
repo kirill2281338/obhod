@@ -101,12 +101,13 @@ public static class ServiceCatalog
     /// Пишет домены включённых сервисов в list-general-user.txt (в копии запрета внутри программы),
     /// не трогая строки, которые пользователь добавил сам.
     /// </summary>
-    public static void WriteUserList(AppSettings s)
+    public static void WriteUserList(AppSettings s, string? listsDir = null)
     {
+        listsDir ??= Paths.ZapretLists;
         try
         {
-            Directory.CreateDirectory(Paths.ZapretLists);
-            var file = Path.Combine(Paths.ZapretLists, "list-general-user.txt");
+            Directory.CreateDirectory(listsDir);
+            var file = Path.Combine(listsDir, "list-general-user.txt");
             var keep = new List<string>();
             if (File.Exists(file))
             {
@@ -133,9 +134,9 @@ public static class ServiceCatalog
             }
             File.WriteAllLines(file, output, new UTF8Encoding(false));
 
-            var ipx = Path.Combine(Paths.ZapretLists, "ipset-exclude-user.txt");
+            var ipx = Path.Combine(listsDir, "ipset-exclude-user.txt");
             if (!File.Exists(ipx)) File.WriteAllText(ipx, "203.0.113.113/32\r\n");
-            var lx = Path.Combine(Paths.ZapretLists, "list-exclude-user.txt");
+            var lx = Path.Combine(listsDir, "list-exclude-user.txt");
             if (!File.Exists(lx)) File.WriteAllText(lx, "domain.example.abc\r\n");
         }
         catch (Exception ex) { Log.Write("не удалось записать список доменов: " + ex.Message); }

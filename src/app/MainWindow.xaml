@@ -618,6 +618,20 @@
                                         <Grid>
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                             <StackPanel>
+                                                <TextBlock Text="обход" FontSize="14.5"/>
+                                                <TextBlock TextWrapping="Wrap" x:Name="AppVer" Text="установлено: —   ·   на github: —" FontSize="12" Foreground="{StaticResource SubTextBrush}" Margin="0,3,0,0"/>
+                                                <Grid Height="3" Margin="0,10,0,0" x:Name="AppUpdBarHost" Visibility="Collapsed">
+                                                    <Border CornerRadius="1.5" Background="#1AFFFFFF"/>
+                                                    <Border x:Name="AppUpdBar" CornerRadius="1.5" HorizontalAlignment="Left" Width="0" Background="{StaticResource SolidWhite}"/>
+                                                </Grid>
+                                            </StackPanel>
+                                            <Button x:Name="AppUpdBtn" Grid.Column="1" Style="{StaticResource AccentButton}" Content="обновить" Click="AppUpdate_Click" VerticalAlignment="Center" IsEnabled="False"/>
+                                        </Grid>
+                                    </Border>
+                                    <Border CornerRadius="28" Background="#0AFFFFFF" BorderBrush="#1AFFFFFF" BorderThickness="1" Padding="20,16" Margin="0,0,0,10">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                            <StackPanel>
                                                 <TextBlock Text="zapret-discord-youtube" FontSize="14.5"/>
                                                 <TextBlock x:Name="ZVer" Text="установлено: —   ·   на github: —" FontSize="12" Foreground="{StaticResource SubTextBrush}" Margin="0,3,0,0"/>
                                                 <Grid Height="3" Margin="0,10,0,0" x:Name="ZUpdBarHost" Visibility="Collapsed">
