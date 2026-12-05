@@ -1,0 +1,998 @@
+diff --git a/README.md b/README.md
+index 05e35bf..a5157a6 100644
+--- a/README.md
++++ b/README.md
+@@ -120,7 +120,7 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile
+ .\build.ps1
+ ```
+ 
+-Сборка GitHub включает сам «Обход». Комплекты Zapret скачиваются при первом запуске из официальных релизов Flowseal с проверкой SHA-256. Установленные папки и списки не затираются.
++Сборка GitHub включает сам «Обход». Установщик пытается скачать Запрет 2.0 из официального релиза Flowseal с проверкой SHA-256; если загрузка недоступна, можно повторить её в приложении. Имеющийся Запрет 1.x и пользовательские списки сохраняются. Telegram-прокси скачивает само приложение при включении или автозапуске, а не установщик.
+ Во вкладке **«обновления»** видны версии самого «Обхода» и его компонентов; установка новой версии запускается только по подтверждению пользователя.
+ 
+ Ключи установщика: `/silent` (тихая установка или обновление), `/uninstall`, `/selftest` (проверка загрузок без установки).
+diff --git a/THIRD_PARTY.md b/THIRD_PARTY.md
+index 7c8c241..b51a56c 100644
+--- a/THIRD_PARTY.md
++++ b/THIRD_PARTY.md
+@@ -17,8 +17,8 @@
+ 
+ Названия и логотипы сервисов принадлежат их владельцам и используются только для обозначения.
+ 
+-## Что входит в установщик 1.2.0
++## Что входит в установщик
+ 
+-- Публичный `obhod-setup.exe` собирается без `-ZapretDir`: во вложенном архиве только `app/obhod.exe`. Установщик не содержит движки Zapret, WinDivert, прокси для Telegram или VPN-ядра. Шрифты и ресурсы интерфейса остаются встроенными в приложение и установщик.
+-- «обход» скачивает сборки сетевых компонентов из указанных выше проектов. При первичной загрузке комплекта Flowseal используется зафиксированная версия с проверкой SHA‑256; сохраняя или распространяя архивы отдельно, сохраняйте лицензии и уведомления их авторов.
+-- Если вы самостоятельно собираете установщик с `-ZapretDir`, его состав отличается от публичного релиза. Проверьте лицензии и уведомления о правах для каждого включённого компонента.
++Во вложенном архиве только `app/obhod.exe`. Установщик не содержит движки Zapret, WinDivert, прокси для Telegram или VPN-ядра. Шрифты и ресурсы интерфейса остаются встроенными.
++
++Установщик скачивает зафиксированный комплект Flowseal 2.0 с проверкой SHA‑256. Telegram-прокси и VPN-ядра скачивает уже приложение. При распространении сторонних архивов сохраняйте лицензии и уведомления их авторов.
+diff --git a/build.ps1 b/build.ps1
+index 42d0a55..2b7b4a1 100644
+--- a/build.ps1
++++ b/build.ps1
+@@ -1,16 +1,6 @@
+ ﻿# Сборка «обход»: программа + установщик.
+-# Пример: .\build.ps1 -ZapretDir "C:\path\to\zapret-discord-youtube-1.10.4"
+-param(
+-    [string]$ZapretDir
+-)
+ $ErrorActionPreference = "Stop"
+ $root = $PSScriptRoot
+-if ($ZapretDir) {
+-    $ZapretDir = (Resolve-Path -LiteralPath $ZapretDir).ProviderPath
+-    if (-not (Test-Path -LiteralPath (Join-Path $ZapretDir 'bin\winws.exe') -PathType Leaf)) {
+-        throw 'Не найден bin\winws.exe в указанном комплекте Flowseal.'
+-    }
+-}
+ 
+ # 1. программа (нужна .NET 10 Desktop Runtime на компьютере пользователя; установщик докачает её сам)
+ Push-Location "$root\src\app"
+@@ -19,7 +9,7 @@ try {
+     if ($LASTEXITCODE -ne 0) { throw "Сборка приложения завершилась с кодом $LASTEXITCODE." }
+ } finally { Pop-Location }
+ 
+-# 2. содержимое установщика: app\obhod.exe и data\zapret\ (без результатов тестов)
++# 2. в установщике только app\obhod.exe; компоненты загружаются отдельно.
+ $stage = "$root\publish\payload"
+ if (Test-Path -LiteralPath $stage) {
+     $resolvedStage = Get-Item -LiteralPath $stage -Force
+@@ -30,11 +20,6 @@ if (Test-Path -LiteralPath $stage) {
+ }
+ New-Item -ItemType Directory -Force "$stage\app" | Out-Null
+ Copy-Item "$root\publish\app\obhod.exe" "$stage\app\"
+-if ($ZapretDir) {
+-    New-Item -ItemType Directory -Force "$stage\data\zapret" | Out-Null
+-    robocopy $ZapretDir "$stage\data\zapret" /E /XD "test results" /NFL /NDL /NJH /NJS /NP | Out-Null
+-    if ($LASTEXITCODE -ge 8) { throw "Копирование комплекта Flowseal завершилось с кодом $LASTEXITCODE." }
+-}
+ Add-Type -AssemblyName System.IO.Compression.FileSystem
+ $zip = "$root\src\Setup\payload.zip"
+ if (Test-Path $zip) { Remove-Item $zip }
+diff --git a/docs/GITHUB.md b/docs/GITHUB.md
+index 1e3a598..514240c 100644
+--- a/docs/GITHUB.md
++++ b/docs/GITHUB.md
+@@ -25,7 +25,7 @@ zapret windows dpi-bypass youtube discord telegram telegram-proxy mtproto vpn xr
+ ## Публикация релиза
+ 
+ - Укажите одну версию в `src/app/obhod.csproj` и `src/Setup/Setup.csproj`.
+-- Соберите установщик через `build.ps1`. Для публичного релиза не передавайте `-ZapretDir`: компоненты скачиваются при первом запуске.
++- Соберите установщик через `build.ps1`. Установщик скачивает Запрет 2.0, а Telegram-прокси скачивает само приложение.
+ - Опубликуйте стабильный релиз с тегом `vX.Y.Z` и приложите `publish/setup/obhod-setup.exe` под этим же именем.
+ - После публикации проверьте ссылку скачивания и запустите предыдущий установщик, чтобы проверить предложение обновления.
+ 
+diff --git a/docs/RELEASE_v1.2.1.md b/docs/RELEASE_v1.2.1.md
+new file mode 100644
+index 0000000..22d95a9
+--- /dev/null
++++ b/docs/RELEASE_v1.2.1.md
+@@ -0,0 +1,7 @@
++## обход 1.2.1 для Windows x64
++
++- Установщик больше не обращается к GitHub за Telegram-прокси. «Обход» скачивает прокси с проверкой SHA-256 при включении или автозапуске. Если загрузка не удалась, можно повторить из раздела «Обновления».
++- Установщик скачивает именно пакет Flowseal 2.0.0. При проблеме с сетью установка приложения продолжится, а Zapret 2.0 можно будет скачать из «Обхода». Уже установленный Zapret 1.x не удаляется.
++- Дизайн, настройки VPN и штатные тесты стратегий из 1.2.0 не менялись.
++
++Скачайте `obhod-setup.exe` и установите поверх 1.2.0. Для скачивания компонентов нужен доступ к их релизам на GitHub.
+diff --git a/src/Setup/Program.cs b/src/Setup/Program.cs
+index 541ad57..10e101f 100644
+--- a/src/Setup/Program.cs
++++ b/src/Setup/Program.cs
+@@ -33,16 +33,16 @@ namespace ObhodSetup
+         {
+             AppDomain.CurrentDomain.UnhandledException += (s, e) => Log("unhandled: " + e.ExceptionObject);
+             Application.ThreadException += (s, e) => { Log("thread: " + e.Exception); MessageBox.Show(e.Exception.Message, "обход"); };
+-            Application.EnableVisualStyles();
+-            Application.SetCompatibleTextRenderingDefault(false);
+-            bool uninstall = args.Any(a => a.Equals("/uninstall", StringComparison.OrdinalIgnoreCase));
+             if (args.Any(a => a.Equals("/selftest", StringComparison.OrdinalIgnoreCase)))
+             {
+-                // Проверка скачивания без установки: пишет результат в журнал установщика
++                // Офлайн-проверка встроенного файла; ничего не устанавливает.
+                 try { Log("selftest: " + Installer.SelfTest()); }
+                 catch (Exception ex) { Log("selftest failed: " + ex); Environment.ExitCode = 1; }
+                 return;
+             }
++            Application.EnableVisualStyles();
++            Application.SetCompatibleTextRenderingDefault(false);
++            bool uninstall = args.Any(a => a.Equals("/uninstall", StringComparison.OrdinalIgnoreCase));
+             if (args.Any(a => a.Equals("/silent", StringComparison.OrdinalIgnoreCase)) && !uninstall)
+             {
+                 // Тихая установка/обновление: без окна, с ярлыками, затем запуск программы
+@@ -110,6 +110,7 @@ namespace ObhodSetup
+         private int _step;                 // 0 что внутри, 1 антивирус, 2 параметры, 3 установка, 4 готово
+         private string _status = "";
+         private string _error;
++        private bool _zapretDeferred;
+         private double _progress;
+         private bool _busy;
+         private bool _desktopShortcut = true, _launch = true, _removeData = true;
+@@ -417,7 +418,7 @@ namespace ObhodSetup
+                 y += 72;
+             }
+             using (var f = UiFonts.Body(9.5f))
+-                Para(g, "нужен интернет: если на компьютере нет .net 10, он скачается с сайта microsoft (около 60 мб), прокси для telegram — с github (около 21 мб).", f, Text3, x, y + 4, cw);
++                Para(g, "установщик скачает запрет 2.0 с github, а при необходимости .net 10 с сайта microsoft. прокси для telegram загружается отдельно в программе.", f, Text3, x, y + 4, cw);
+         }
+ 
+         private void DrawAntivirus(Graphics g, float x, float y, float cw)
+@@ -474,6 +475,11 @@ namespace ObhodSetup
+             using (var f = UiFonts.Body(14f, true)) y = Para(g, "готово! обход установлен", f, White, x, y, cw) + 4;
+             using (var f = UiFonts.Body(10f))
+                 y = Para(g, "ярлык есть в меню «пуск»" + (_desktopShortcut ? " и на рабочем столе." : "."), f, Text2, x, y, cw) + 14;
++            if (_zapretDeferred)
++            {
++                using (var f = UiFonts.Body(10f))
++                    y = Para(g, "не удалось установить запрет 2.0. обход попробует скачать его из github при запуске. установленный запрет 1.x сохранён.", f, Text2, x, y, cw) + 10;
++            }
+             var box = new RectangleF(x, y, cw, 214);
+             Glass(g, box, 18, 12);
+             using (var f = UiFonts.Body(10.5f, true)) Para(g, "если в discord не грузятся картинки", f, White, x + 18, y + 12, cw - 36);
+@@ -531,7 +537,7 @@ namespace ObhodSetup
+             "  поэтому защитник часто помечает его как hacktool, riskware или «троян»;\n" +
+             "• программа правит системный файл hosts, чтобы открыть картинки discord;\n" +
+             "• у файлов нет цифровой подписи, а для работы нужны права администратора;\n" +
+-            "• установщик и программа докачивают из интернета .net 10, прокси для telegram и ядра vpn;\n" +
++            "• установщик скачивает .net 10 и запрет 2.0; прокси для telegram и ядра vpn загружаются отдельно в программе;\n" +
+             "• файл пришёл через discord, telegram или браузер — windows помечает его как скачанный из интернета.\n\n" +
+             "что делать, если файл удалили или заблокировали:\n" +
+             "«безопасность windows» → «защита от вирусов и угроз» → «журнал защиты» → выберите запись → «разрешить на устройстве».\n" +
+@@ -609,7 +615,8 @@ namespace ObhodSetup
+                 case 0: case 1: _step++; Invalidate(); return;
+                 case 2: case 3:
+                     _step = 3; _error = null; _progress = 0;
+-                    await RunAsync(() => Installer.Install(_desktopShortcut, Report));
++                    _zapretDeferred = false;
++                    await RunAsync(() => _zapretDeferred = !Installer.Install(_desktopShortcut, Report));
+                     if (_error == null)
+                     {
+                         _step = 4;
+@@ -645,7 +652,7 @@ namespace ObhodSetup
+ 
+     internal static class Installer
+     {
+-        public static void Install(bool desktopShortcut, Action<string, double> report)
++        public static bool Install(bool desktopShortcut, Action<string, double> report)
+         {
+             var installed = Path.Combine(Program.InstallDir, "obhod.exe");
+             if (File.Exists(installed) && Version.TryParse(FileVersionInfo.GetVersionInfo(installed).FileVersion, out var installedVersion) &&
+@@ -671,59 +678,26 @@ namespace ObhodSetup
+                 TryDelete(rt);
+             }
+ 
+-            // 2. Программа и запрет из установщика
++            // 2. В установщик вложен только сам «обход». Скачанные комплекты хранятся отдельно.
+             var dir = Program.InstallDir;
+             Directory.CreateDirectory(dir);
+             using (var res = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
+-            using (var zip = new ZipArchive(res, ZipArchiveMode.Read))
++            using (var zip = new ZipArchive(res ?? throw new InvalidDataException("во встроенном архиве нет приложения."), ZipArchiveMode.Read))
+             {
+-                var entries = zip.Entries.Where(en => !string.IsNullOrEmpty(en.Name)).ToList();
+-                long total = entries.Sum(en => en.Length), done = 0;
+-                bool haveZapret = File.Exists(Path.Combine(Program.DataDir, "zapret", "bin", "winws.exe"));
+-                foreach (var en in entries)
+-                {
+-                    string target = null;
+-                    var name = en.FullName.Replace('/', '\\');
+-                    if (name.StartsWith("app\\", StringComparison.OrdinalIgnoreCase))
+-                        target = Path.Combine(dir, name.Substring(4));
+-                    else if (name.StartsWith("data\\zapret\\", StringComparison.OrdinalIgnoreCase) && !haveZapret)
+-                        target = Path.Combine(Program.DataDir, name.Substring(5));
+-
+-                    // уже установленные инструменты и списки пользователя не затираем
+-                    if (target != null)
+-                    {
+-                        Directory.CreateDirectory(Path.GetDirectoryName(target));
+-                        report("копирую " + Path.GetFileName(target), 0.56 + 0.14 * done / Math.Max(1, total));
+-                        en.ExtractToFile(target, true);
+-                    }
+-                    done += en.Length;
+-                }
++                var app = GetEmbeddedApp(zip);
++                report("копирую obhod.exe…", 0.62);
++                app.ExtractToFile(installed, true);
+             }
+ 
+-            // 3. Прокси для Telegram — последняя версия с GitHub. Если не скачается, программа докачает его сама при запуске.
+-            var tgExe = Path.Combine(Program.DataDir, "tgws", "TgWsProxy_windows.exe");
+-            if (!File.Exists(tgExe))
++            // 3. Не трогаем установленный запрет 1.x. Не скачиваем Telegram-прокси из установщика.
++            bool zapretReady = true;
++            try { ZapretSetupPackage.EnsureInstalled(Program.DataDir, report); }
++            catch (Exception ex) when (ex is IOException || ex is System.Net.WebException || ex is TimeoutException ||
++                                       ex is UnauthorizedAccessException || ex is InvalidDataException)
+             {
+-                try
+-                {
+-                    report("узнаю последнюю версию прокси для telegram…", 0.71);
+-                    var json = GetString("https://api.github.com/repos/Flowseal/tg-ws-proxy/releases/latest");
+-                    var url = System.Text.RegularExpressions.Regex.Match(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]*TgWsProxy_windows\\.exe)\"").Groups[1].Value;
+-                    var tag = System.Text.RegularExpressions.Regex.Match(json, "\"tag_name\"\\s*:\\s*\"v?([^\"]+)\"").Groups[1].Value;
+-                    if (url.Length == 0) throw new InvalidDataException("в релизе нет tgwsproxy_windows.exe");
+-                    Directory.CreateDirectory(Path.GetDirectoryName(tgExe));
+-                    var tmp = tgExe + ".download";
+-                    Download(url, tmp, (d, t) => report($"скачиваю прокси для telegram: {d / 1048576} из {Math.Max(1, t / 1048576)} мб", 0.72 + 0.2 * d / Math.Max(1, t)));
+-                    if (File.Exists(tgExe)) File.Delete(tgExe);
+-                    File.Move(tmp, tgExe);
+-                    if (tag.Length > 0) File.WriteAllText(Path.Combine(Path.GetDirectoryName(tgExe), "version.txt"), tag);
+-                }
+-                catch (Exception ex)
+-                {
+-                    Program.Log("tg download: " + ex.Message);
+-                    report("прокси для telegram скачается при первом запуске программы.", 0.92);
+-                    System.Threading.Thread.Sleep(1200);
+-                }
++                zapretReady = false;
++                Program.Log("zapret2 deferred: " + ex);
++                report("запрет 2.0 будет загружен при запуске «обхода».", 0.92);
+             }
+ 
+             try { File.WriteAllText(Path.Combine(dir, "важно.txt"), SetupForm.InfoText.Replace("\n", "\r\n"), new System.Text.UTF8Encoding(true)); } catch { }
+@@ -754,6 +728,7 @@ namespace ObhodSetup
+                 k.SetValue("EstimatedSize", (int)(DirSize(dir) / 1024), RegistryValueKind.DWord);
+             }
+             report("готово", 1);
++            return zapretReady;
+         }
+ 
+         public static void Uninstall(bool removeData, Action<string, double> report)
+@@ -809,18 +784,33 @@ namespace ObhodSetup
+ 
+         private const string RuntimeUrl = "https://aka.ms/dotnet/10.0/windowsdesktop-runtime-win-x64.exe";
+ 
++        private static ZipArchiveEntry GetEmbeddedApp(ZipArchive zip)
++        {
++            var entries = zip.Entries.Where(entry => !string.IsNullOrEmpty(entry.Name)).ToList();
++            var app = entries.SingleOrDefault(entry => entry.FullName.Replace('\\', '/') == "app/obhod.exe");
++            if (entries.Count != 1 || app == null || app.Length < 1024)
++                throw new InvalidDataException("неверное содержимое встроенного архива приложения.");
++            return app;
++        }
++
+         public static string SelfTest()
+         {
+-            var json = GetString("https://api.github.com/repos/Flowseal/tg-ws-proxy/releases/latest");
+-            var url = System.Text.RegularExpressions.Regex.Match(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]*TgWsProxy_windows\\.exe)\"").Groups[1].Value;
+-            var tmp = Path.Combine(Path.GetTempPath(), "zh-selftest.bin");
+-            long got = 0;
+-            Download(url, tmp, (d, t) => got = d);
+-            TryDelete(tmp);
+-            var r = Request(RuntimeUrl); r.Method = "HEAD";
+-            long rtLen;
+-            using (var resp = r.GetResponse()) rtLen = resp.ContentLength;
+-            return $"runtime installed={HasDesktopRuntime()}, tg url={url}, tg bytes={got}, runtime bytes={rtLen}";
++            using (var res = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
++            using (var zip = new ZipArchive(res ?? throw new InvalidDataException("во встроенном архиве нет приложения."), ZipArchiveMode.Read))
++            {
++                var app = GetEmbeddedApp(zip);
++                using (var stream = app.Open())
++                {
++                    if (stream.ReadByte() != 'M' || stream.ReadByte() != 'Z')
++                        throw new InvalidDataException("во встроенном архиве нет исполняемого приложения windows.");
++                    var buffer = new byte[81920];
++                    long length = 2;
++                    int count;
++                    while ((count = stream.Read(buffer, 0, buffer.Length)) != 0) length += count;
++                    if (length != app.Length) throw new InvalidDataException("встроенный файл обрезан.");
++                }
++                return $"offline embedded app OK; bytes={app.Length}; runtime installed={HasDesktopRuntime()}";
++            }
+         }
+ 
+         public static bool HasDesktopRuntime()
+@@ -848,15 +838,6 @@ namespace ObhodSetup
+             return r;
+         }
+ 
+-        private static string GetString(string url)
+-        {
+-            var r = Request(url);
+-            r.Accept = "application/vnd.github+json";
+-            using (var resp = r.GetResponse())
+-            using (var sr = new StreamReader(resp.GetResponseStream()))
+-                return sr.ReadToEnd();
+-        }
+-
+         /// <summary>Скачивание с прогрессом и тремя попытками.</summary>
+         private static void Download(string url, string dest, Action<long, long> progress)
+         {
+@@ -905,7 +886,7 @@ namespace ObhodSetup
+                     try { Directory.Move(oldData, Program.DataDir); }
+                     catch (Exception ex) { Program.Log("move data: " + ex.Message); CopyDir(oldData, Program.DataDir); }
+                 }
+-                try { if (Directory.Exists(oldData)) Directory.Delete(oldData, true); } catch (Exception ex) { Program.Log("delete old data: " + ex.Message); }
++                // При копировании или уже существующих новых данных сохраняем старую папку целиком.
+             }
+             // старая задача автозапуска будет пересоздана программой под новым именем
+             var oldDir = Program.LegacyInstallDir;
+diff --git a/src/Setup/Setup.csproj b/src/Setup/Setup.csproj
+index 3136aad..33b041a 100644
+--- a/src/Setup/Setup.csproj
++++ b/src/Setup/Setup.csproj
+@@ -10,7 +10,7 @@
+     <RootNamespace>ObhodSetup</RootNamespace>
+     <ApplicationIcon>app.ico</ApplicationIcon>
+     <ApplicationManifest>app.manifest</ApplicationManifest>
+-    <Version>1.2.0</Version>
++    <Version>1.2.1</Version>
+     <Authors>kirill2281338</Authors>
+     <Company>kirill2281338</Company>
+     <Copyright>Copyright (c) 2026 kirill2281338</Copyright>
+diff --git a/src/Setup/ZapretSetupPackage.cs b/src/Setup/ZapretSetupPackage.cs
+new file mode 100644
+index 0000000..c75f3c8
+--- /dev/null
++++ b/src/Setup/ZapretSetupPackage.cs
+@@ -0,0 +1,285 @@
++using System;
++using System.IO;
++using System.IO.Compression;
++using System.Net;
++using System.Security.Cryptography;
++using System.Threading;
++using System.Threading.Tasks;
++
++namespace ObhodSetup
++{
++    internal static class ZapretSetupPackage
++    {
++        private const string PackageName = "zapret-discord-youtube-2.0.0";
++        private const string PackageUrl = "https://github.com/Flowseal/zapret-discord-youtube/releases/download/2.0.0/" + PackageName + ".zip";
++        internal const string PackageSha256 = "d684dd566ff286a4c4fc5615e06455058859f01e98142e2853468a9509ac3d70";
++        private const long MaximumArchiveBytes = 16L * 1024 * 1024;
++        private const long MaximumExtractedBytes = 64L * 1024 * 1024;
++        private const int DownloadDeadlineMs = 45_000;
++        private static readonly Uri PackageUri = new Uri(PackageUrl);
++
++        private static readonly string[] RequiredFiles =
++        {
++            "general.bat", "service.bat", "bin/winws2.exe", "bin/WinDivert.dll", "bin/WinDivert64.sys", "bin/cygwin1.dll",
++            "lua/blobs.lua", "lua/zapret-lib.lua", "lua/zapret-antidpi.lua", "lua/wssize-compensate.lua", "lua/wssize-retry.lua",
++        };
++        private static readonly string[] UserFiles =
++        {
++            "lists/list-general-user.txt", "lists/list-exclude-user.txt", "lists/ipset-exclude-user.txt",
++            "utils/game_filter.enabled", "utils/check_updates.enabled", "utils/youtube_ws.enabled",
++        };
++
++        internal static void EnsureInstalled(string dataDirectory, Action<string, double> report)
++        {
++            var target = Path.Combine(dataDirectory, "zapret2");
++            Directory.CreateDirectory(dataDirectory);
++            RejectReparsePoint(dataDirectory);
++            RejectReparsePointIfExists(target);
++            if (IsComplete(target))
++            {
++                report("запрет 2.0 уже установлен, сохраняю текущий комплект…", 0.91);
++                return;
++            }
++
++            var backup = target + ".old";
++            RejectReparsePointIfExists(backup);
++            if (!Directory.Exists(target) && IsComplete(backup))
++            {
++                Directory.Move(backup, target);
++                report("восстановил установленный комплект запрета 2.0…", 0.91);
++                return;
++            }
++
++            var stage = Path.Combine(dataDirectory, ".zapret2-setup-" + Guid.NewGuid().ToString("N"));
++            Directory.CreateDirectory(stage);
++            RejectReparsePoint(stage);
++            try
++            {
++                var ready = Path.Combine(stage, "ready");
++                report("скачиваю запрет 2.0 с github…", 0.71);
++                var package = DownloadWithDeadline(DownloadDeadlineMs, report);
++                report("проверяю и распаковываю запрет 2.0…", 0.88);
++                using (var verifiedInput = new MemoryStream(package, writable: false))
++                    ExtractVerified(verifiedInput, ready);
++
++                // Recheck after network I/O; another installer might have completed during the wait.
++                RejectReparsePointIfExists(target);
++                if (IsComplete(target)) return;
++                CopyPreferences(ready, target, backup, Path.Combine(dataDirectory, "zapret"));
++                string incomplete = null;
++                if (Directory.Exists(target))
++                {
++                    if (IsComplete(target)) return;
++                    incomplete = Path.Combine(dataDirectory, "zapret2.incomplete-" + Guid.NewGuid().ToString("N"));
++                    Directory.Move(target, incomplete);
++                }
++                try { Directory.Move(ready, target); }
++                catch
++                {
++                    if (incomplete != null && !Directory.Exists(target)) Directory.Move(incomplete, target);
++                    throw;
++                }
++                report("запрет 2.0 установлен…", 0.92);
++            }
++            finally
++            {
++                try { Directory.Delete(stage, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
++            }
++        }
++
++        // Some WinHTTP adapters don't interrupt a blocked response-body read immediately on Abort.
++        // The installer stops waiting independently; a late worker only owns this bounded memory buffer.
++        internal static byte[] DownloadWithDeadline(int milliseconds, Action<string, double> report)
++        {
++            var deadline = new CancellationTokenSource(milliseconds);
++            CancellationToken token = deadline.Token;
++            var timer = Task.Delay(milliseconds);
++            var download = Task.Run(() =>
++            {
++                using (var bytes = new MemoryStream())
++                {
++                    Download(bytes, token, report);
++                    return bytes.ToArray();
++                }
++            });
++            try
++            {
++                if (Task.WhenAny(download, timer).GetAwaiter().GetResult() != download || token.IsCancellationRequested)
++                    throw new TimeoutException("истекло время скачивания запрета 2.0.");
++                return download.GetAwaiter().GetResult();
++            }
++            finally
++            {
++                _ = download.ContinueWith(result =>
++                {
++                    _ = result.Exception; // Observe a failure if the installer has already continued.
++                    deadline.Dispose();
++                }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
++            }
++        }
++
++        private static void Download(Stream destination, CancellationToken deadline, Action<string, double> report)
++        {
++            var location = PackageUri;
++            try
++            {
++                for (int jump = 0; jump <= 4; jump++)
++                {
++                    if (!IsTrustedLocation(location)) throw new InvalidDataException("неожиданный адрес загрузки запрета 2.0.");
++                    deadline.ThrowIfCancellationRequested();
++                    var request = Installer.Request(location.AbsoluteUri);
++                    request.AllowAutoRedirect = false;
++                    request.Timeout = 10_000;
++                    request.ReadWriteTimeout = 12_000;
++                    using (deadline.Register(request.Abort))
++                    using (var response = (HttpWebResponse)request.GetResponse())
++                    {
++                        if ((int)response.StatusCode is 301 or 302 or 303 or 307 or 308)
++                        {
++                            if (!Uri.TryCreate(location, response.Headers[HttpResponseHeader.Location], out location))
++                                throw new InvalidDataException("некорректное перенаправление при скачивании запрета.");
++                            continue;
++                        }
++                        if (response.StatusCode != HttpStatusCode.OK || response.ContentLength > MaximumArchiveBytes)
++                            throw new InvalidDataException("некорректный ответ при скачивании запрета.");
++
++                        using (var source = response.GetResponseStream())
++                        {
++                            if (source == null) throw new IOException("сервер не прислал архив.");
++                            var buffer = new byte[81920];
++                            long size = 0, lastReport = 0;
++                            int count;
++                            while ((count = source.Read(buffer, 0, buffer.Length)) != 0)
++                            {
++                                deadline.ThrowIfCancellationRequested();
++                                size += count;
++                                if (size > MaximumArchiveBytes) throw new InvalidDataException("архив запрета слишком большой.");
++                                destination.Write(buffer, 0, count);
++                                if (size - lastReport < 256 * 1024) continue;
++                                lastReport = size;
++                                double fraction = response.ContentLength > 0 ? Math.Min(1.0, (double)size / response.ContentLength) : 0;
++                                if (!deadline.IsCancellationRequested)
++                                    report($"скачиваю запрет 2.0: {size / 1024} кб…", 0.71 + 0.16 * fraction);
++                            }
++                            deadline.ThrowIfCancellationRequested();
++                            if (size == 0 || (response.ContentLength >= 0 && size != response.ContentLength))
++                                throw new InvalidDataException("загрузка архива запрета прервалась.");
++                        }
++                        return;
++                    }
++                }
++                throw new InvalidDataException("слишком много перенаправлений при скачивании запрета.");
++            }
++            catch (Exception ex) when (deadline.IsCancellationRequested)
++            {
++                throw new TimeoutException("истекло время скачивания запрета 2.0.", ex);
++            }
++        }
++
++        internal static bool IsTrustedLocation(Uri uri)
++        {
++            if (uri == null || !uri.IsAbsoluteUri || uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || uri.UserInfo.Length != 0)
++                return false;
++            return (uri.Host == "github.com" && uri.AbsolutePath == PackageUri.AbsolutePath) ||
++                uri.Host == "release-assets.githubusercontent.com" || uri.Host == "objects.githubusercontent.com";
++        }
++
++        internal static void ExtractVerified(Stream archive, string ready)
++        {
++            using (var sha = SHA256.Create())
++            {
++                string actual = BitConverter.ToString(sha.ComputeHash(archive)).Replace("-", "");
++                if (!actual.Equals(PackageSha256, StringComparison.OrdinalIgnoreCase))
++                    throw new InvalidDataException("контрольная сумма архива запрета 2.0 не совпала.");
++            }
++            archive.Position = 0;
++
++            using (var zip = new ZipArchive(archive, ZipArchiveMode.Read, true))
++            {
++                if (zip.Entries.Count > 1024) throw new InvalidDataException("слишком много записей в архиве запрета.");
++                Directory.CreateDirectory(ready);
++                RejectReparsePoint(ready);
++                string root = Path.GetFullPath(ready).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
++                string prefix = PackageName + "/";
++                long total = 0;
++                foreach (var entry in zip.Entries)
++                {
++                    string name = entry.FullName;
++                    if (!name.StartsWith(prefix, StringComparison.Ordinal) || name.IndexOf('\\') >= 0)
++                        throw new InvalidDataException("неожиданная структура архива запрета.");
++                    if (name.EndsWith("/", StringComparison.Ordinal)) continue;
++
++                    string[] parts = name.Substring(prefix.Length).Split('/');
++                    foreach (string part in parts)
++                    {
++                        if (part.Length == 0 || part.EndsWith(".", StringComparison.Ordinal) ||
++                            part.EndsWith(" ", StringComparison.Ordinal) || part.IndexOf(':') >= 0 ||
++                            part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
++                            throw new InvalidDataException("небезопасный путь в архиве запрета.");
++                    }
++                    var path = Path.GetFullPath(Path.Combine(root, Path.Combine(parts)));
++                    if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase) || entry.Length > MaximumExtractedBytes - total)
++                        throw new InvalidDataException("недопустимый путь или размер файла в архиве запрета.");
++                    Directory.CreateDirectory(Path.GetDirectoryName(path));
++                    using (var input = entry.Open())
++                    using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
++                    {
++                        var buffer = new byte[81920];
++                        long length = 0;
++                        int count;
++                        while ((count = input.Read(buffer, 0, buffer.Length)) != 0)
++                        {
++                            length += count;
++                            if (length > entry.Length) throw new InvalidDataException("неверный размер файла в архиве запрета.");
++                            output.Write(buffer, 0, count);
++                        }
++                        if (length != entry.Length) throw new InvalidDataException("неполный файл в архиве запрета.");
++                        total += length;
++                    }
++                }
++            }
++
++            if (!IsComplete(ready)) throw new InvalidDataException("в архиве нет полного комплекта запрета 2.0.");
++        }
++
++        private static bool IsComplete(string path)
++        {
++            if (!Directory.Exists(path)) return false;
++            foreach (var name in RequiredFiles)
++            {
++                var file = new FileInfo(Path.Combine(path, name));
++                if (!file.Exists || file.Length == 0) return false;
++            }
++            return true;
++        }
++
++        private static void CopyPreferences(string destination, params string[] sources)
++        {
++            foreach (var preference in UserFiles)
++            {
++                foreach (var source in sources)
++                {
++                    if (!Directory.Exists(source) || IsReparsePoint(source)) continue;
++                    string path = Path.Combine(source, preference);
++                    if (!File.Exists(path) || IsReparsePoint(path) || IsReparsePoint(Path.GetDirectoryName(path))) continue;
++                    string result = Path.Combine(destination, preference);
++                    Directory.CreateDirectory(Path.GetDirectoryName(result));
++                    File.Copy(path, result, true);
++                    break;
++                }
++            }
++        }
++
++        private static bool IsReparsePoint(string path) => (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
++        private static void RejectReparsePoint(string path)
++        {
++            if (IsReparsePoint(path)) throw new IOException("каталог запрета не должен быть ссылкой.");
++        }
++        private static void RejectReparsePointIfExists(string path)
++        {
++            try { RejectReparsePoint(path); }
++            catch (FileNotFoundException) { }
++            catch (DirectoryNotFoundException) { }
++        }
++    }
++}
+diff --git a/src/app/Core/Updater.cs b/src/app/Core/Updater.cs
+index 757274e..0883e82 100644
+--- a/src/app/Core/Updater.cs
++++ b/src/app/Core/Updater.cs
+@@ -4,6 +4,7 @@ using System.Diagnostics;
+ using System.IO;
+ using System.Linq;
+ using System.Net.Http;
++using System.Security.Cryptography;
+ using System.Text.Json;
+ using System.Threading;
+ using System.Threading.Tasks;
+@@ -70,43 +71,47 @@ public static class Updater
+     {
+         try
+         {
+-            return await Retry(() => LatestFromApi(ZapretRepo, n => n.StartsWith("zapret-discord-youtube-", StringComparison.OrdinalIgnoreCase) &&
+-                            n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase), ct));
+-        }
+-        catch (Exception ex)
+-        {
+-            Log.Write("github api (запрет) недоступен, пробую version.txt: " + ex.Message);
+-        }
+-        try
+-        {
+-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+-            cts.CancelAfter(TimeSpan.FromSeconds(15));
+-            var v = (await Http.GetStringAsync($"https://raw.githubusercontent.com/{ZapretRepo}/main/.service/version.txt", cts.Token)).Trim();
+-            return new ReleaseInfo(v, $"https://github.com/{ZapretRepo}/releases/download/{v}/zapret-discord-youtube-{v}.zip",
+-                $"https://github.com/{ZapretRepo}/releases/tag/{v}");
+-        }
+-        catch (Exception ex)
+-        {
+-            Log.Write("не удалось узнать версию запрета: " + ex.Message);
+-            return null;
++            var release = await LatestFromApi(ZapretRepo,
++                n => n.StartsWith("zapret-discord-youtube-", StringComparison.OrdinalIgnoreCase)
++                  && n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase), ct);
++            if (release is { AssetUrl: not null, Digest: not null } && IsZapret2(release.Version))
++                return release;
++            Log.Write("github не вернул проверяемую версию запрета 2.0. используется закреплённый комплект.");
+         }
++        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
++        catch (Exception ex) { Log.Write("не удалось проверить версию запрета 2.0: " + ex.Message); }
++        return InitialZapret2;
+     }
+ 
++    private const string TgWindowsAsset = "TgWsProxy_windows.exe";
++    private static readonly ReleaseInfo InitialTg = new("1.12.0",
++        $"https://github.com/{TgRepo}/releases/download/v1.12.0/{TgWindowsAsset}",
++        $"https://github.com/{TgRepo}/releases/tag/v1.12.0",
++        "sha256:859575ced24c65fadfa189bef8c75611f3f0a149633e553320434625fa84d67a");
++
+     public static async Task<ReleaseInfo?> LatestTgAsync(CancellationToken ct = default)
+     {
+         try
+         {
+-            return await Retry(() => LatestFromApi(TgRepo,
+-                n => n.Equals("TgWsProxy_windows.exe", StringComparison.OrdinalIgnoreCase) ||
+-                     (n.Contains("windows", StringComparison.OrdinalIgnoreCase) && n.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)), ct));
+-        }
+-        catch (Exception ex)
+-        {
+-            Log.Write("не удалось узнать версию tgwsproxy: " + ex.Message);
+-            return null;
++            var rel = await LatestFromApi(TgRepo, n => n.Equals(TgWindowsAsset, StringComparison.Ordinal), ct);
++            if (rel is { AssetUrl: not null, Digest: not null } &&
++                IsExpectedTgAsset(rel)) return rel;
++            Log.Write("в релизе tgwsproxy нет проверяемой сборки для windows x64.");
+         }
++        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
++        catch (Exception ex) { Log.Write("не удалось узнать версию tgwsproxy: " + ex.Message); }
++        return null;
+     }
+ 
++    public static async Task<ReleaseInfo> GetTgInstallReleaseAsync(CancellationToken ct) =>
++        await LatestTgAsync(ct) ?? InitialTg;
++
++    private static bool IsExpectedTgAsset(ReleaseInfo rel) =>
++        Version.TryParse(rel.Version, out _) &&
++        string.Equals(rel.AssetUrl, $"https://github.com/{TgRepo}/releases/download/v{rel.Version}/{TgWindowsAsset}", StringComparison.Ordinal) &&
++        rel.Digest is { Length: 71 } digest && digest.StartsWith("sha256:", StringComparison.Ordinal) &&
++        digest[7..].All(Uri.IsHexDigit);
++
+     public static bool IsNewer(string? remote, string? local)
+     {
+         if (string.IsNullOrWhiteSpace(remote)) return false;
+@@ -145,9 +150,6 @@ public static class Updater
+     // Versions used on initial installation; subsequent updates are offered from the latest GitHub release.
+     public static ReleaseInfo InitialZapret2 { get; } = FlowsealPackage("2.0.0",
+         "d684dd566ff286a4c4fc5615e06455058859f01e98142e2853468a9509ac3d70");
+-    public static ReleaseInfo LegacyZapret { get; } = FlowsealPackage("1.10.4",
+-        "291af673bd0238506f9548e0e94ca0abf244000f4c9a06960544fb01c5f97b34");
+-
+     private static ReleaseInfo FlowsealPackage(string version, string digest) => new(version,
+         $"https://github.com/{ZapretRepo}/releases/download/{version}/zapret-discord-youtube-{version}.zip",
+         $"https://github.com/{ZapretRepo}/releases/tag/{version}", "sha256:" + digest);
+@@ -180,18 +182,35 @@ public static class Updater
+ 
+     public static async Task InstallTgAsync(ReleaseInfo rel, IProgress<double>? progress, CancellationToken ct)
+     {
+-        if (rel.AssetUrl == null) throw new InvalidOperationException("в релизе нет tgwsproxy_windows.exe.");
++        if (!IsExpectedTgAsset(rel)) throw new InvalidDataException("в релизе нет проверенной сборки прокси для windows x64.");
+         Paths.Ensure();
+         Directory.CreateDirectory(Paths.TgDir);
+-        var tmp = Path.Combine(Paths.TempDir, "TgWsProxy_windows.exe.download");
+-        await Retry(async () => { await Download(rel.AssetUrl, tmp, progress, ct); return true; });
+-        bool wasRunning = TgProxy.IsRunning;
+-        await TgProxy.StopAsync();
+-        await Task.Delay(300, ct);
+-        File.Move(tmp, Paths.TgExe, true);
+-        try { File.WriteAllText(Path.Combine(Paths.TgDir, "version.txt"), rel.Version); } catch { }
+-        Log.Write($"tgwsproxy обновлён до {rel.Version}");
+-        if (wasRunning) await TgProxy.StartAsync();
++        // Keep the installed version intact until the new executable is fully verified.
++        var tmp = Path.Combine(Paths.TempDir, $"tg-{Guid.NewGuid():N}.download");
++        try
++        {
++            await Download(rel.AssetUrl!, tmp, progress, ct);
++            byte[] hash;
++            await using (var file = File.OpenRead(tmp))
++                hash = await SHA256.HashDataAsync(file, ct);
++            if (!CryptographicOperations.FixedTimeEquals(hash, Convert.FromHexString(rel.Digest![7..])))
++                throw new InvalidDataException("контрольная сумма telegram-прокси не совпала.");
++
++            ct.ThrowIfCancellationRequested();
++            bool wasRunning = TgProxy.IsRunning;
++            if (wasRunning) await TgProxy.StopAsync();
++            try { File.Move(tmp, Paths.TgExe, overwrite: true); }
++            catch
++            {
++                if (wasRunning && TgProxy.IsInstalled) await TgProxy.StartAsync();
++                throw;
++            }
++            try { File.WriteAllText(Path.Combine(Paths.TgDir, "version.txt"), rel.Version); } catch { }
++            Log.Write($"tgwsproxy обновлён до {rel.Version}");
++            if (wasRunning && await TgProxy.StartAsync() is string error)
++                throw new InvalidOperationException(error);
++        }
++        finally { TryDeleteFile(tmp); }
+     }
+ 
+     private static void TryDelete(string dir) { try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { } }
+diff --git a/src/app/MainWindow.xaml.cs b/src/app/MainWindow.xaml.cs
+index 0cc63d8..41c2e1b 100644
+--- a/src/app/MainWindow.xaml.cs
++++ b/src/app/MainWindow.xaml.cs
+@@ -78,32 +78,18 @@ public partial class MainWindow : Window
+         ZSub.Text = Lc("подготавливаю инструменты…");
+         try
+         {
+-            await Task.Run(() =>
+-            {
+-                Paths.Ensure();
+-                Updater.ImportLocalZapret();
+-                Updater.ImportLocalTg(_s);
+-            });
++            Paths.Ensure();
+ 
+             if (!ZapretEngine.IsZapret2Installed)
+             {
+                 ZSub.Text = Lc("скачиваю запрет 2.0 с github…");
+-                try { await Updater.InstallZapretAsync(Updater.InitialZapret2, null, CancellationToken.None); }
+-                catch (Exception ex) { Log.Write("подготовка запрета 2.0: " + ex.Message); }
+-            }
+-            if (!File.Exists(Paths.Winws))
+-            {
+-                try { await Updater.InstallZapretAsync(Updater.LegacyZapret, null, CancellationToken.None); }
+-                catch (Exception ex) { Log.Write("подготовка резервного запрета 1.x: " + ex.Message); }
+-            }
+-            if (!TgProxy.IsInstalled)
+-            {
+-                TSub.Text = Lc("скачиваю tgwsproxy с github…");
+-                var rel = await Updater.LatestTgAsync();
+-                if (rel != null)
++                _zRel = Updater.InitialZapret2;
++                using var prepareTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
++                try { await Updater.InstallZapretAsync(Updater.InitialZapret2, null, prepareTimeout.Token); }
++                catch (Exception ex)
+                 {
+-                    await Updater.InstallTgAsync(rel, null, CancellationToken.None);
+-                    _s.TgVersion = rel.Version;
++                    Log.Write("подготовка запрета 2.0: " + ex.Message);
++                    Toast("не удалось скачать запрет 2.0. повторите во вкладке «обновления».");
+                 }
+             }
+             _s.TgVersion ??= TgProxy.VersionFromLog();
+@@ -136,9 +122,6 @@ public partial class MainWindow : Window
+         await StartNetworkMonitoringAsync();
+         if (_exiting) return;
+ 
+-        if (_s.AutoStartTg && TgProxy.IsInstalled && !TgProxy.IsRunning)
+-            _ = SetTgAsync(true);
+-
+         if (_s.EnabledServices.Contains("discord")) await FixIpBlocksAsync();
+         if (_exiting) return;
+ 
+@@ -148,6 +131,8 @@ public partial class MainWindow : Window
+             else await SetZapretAsync(true);
+         }
+ 
++        if (!_exiting && _s.AutoStartTg && !TgProxy.IsRunning)
++            _ = SetTgAsync(true, quiet: true);
+         if (!_exiting && _s.CheckUpdatesOnStart) _ = CheckUpdatesAsync(silent: true);
+     }
+ 
+@@ -292,6 +277,8 @@ public partial class MainWindow : Window
+         SetSpin(ZSpin, true);
+ 
+         var ordered = StrategyPicker.Order(_strategies, _s).ToList();
++        if (!forcePerfect && !full && Selected?.IsZapret2 == true)
++            ordered = ordered.OrderByDescending(x => x.IsZapret2).ToList();
+         int? stopAt = null;
+         if (!full)
+         {
+@@ -581,18 +568,24 @@ public partial class MainWindow : Window
+         await SetTgAsync(want);
+     }
+ 
+-    private async Task SetTgAsync(bool on)
++    private async Task SetTgAsync(bool on, bool quiet = false)
+     {
+-        if (_tBusy) return;
++        if (_tBusy || _exiting) return;
+         _tBusy = true;
+         SetSpin(TSpin, true);
+         try
+         {
+             if (on)
+             {
++                if (!TgProxy.IsInstalled)
++                {
++                    TSub.Text = Lc("скачиваю telegram-прокси с github…");
++                    await DownloadTelegramProxyAsync(allowPinnedFallback: true);
++                }
++                if (_exiting) return;
+                 TSub.Text = Lc("запускаю прокси…");
+                 var err = await TgProxy.StartAsync();
+-                if (err != null) { Toast(err); Log.Write(err); }
++                if (err != null) { if (!quiet) Toast(err); Log.Write(err); }
+                 else Log.Write("telegram-прокси включён");
+             }
+             else
+@@ -601,17 +594,27 @@ public partial class MainWindow : Window
+                 Log.Write("telegram-прокси выключен");
+             }
+         }
++        catch (Exception ex)
++        {
++            Log.Write("telegram-прокси: " + ex.Message);
++            if (!quiet && !_exiting) Toast(ex is OperationCanceledException
++                ? "скачивание telegram-прокси не завершилось вовремя. попробуйте ещё раз."
++                : "не удалось запустить telegram-прокси: " + ex.Message);
++        }
+         finally
+         {
+             _tBusy = false;
+             SetSpin(TSpin, false);
++            UpdateVersionTexts();
+             await RefreshStatusAsync();
+         }
+     }
+ 
+     private async void TgLink_Click(object sender, RoutedEventArgs e)
+     {
++        if (_tBusy) { Toast("подождите, telegram-прокси ещё запускается."); return; }
+         if (!TgProxy.IsRunning) await SetTgAsync(true);
++        if (_exiting || !TgProxy.IsRunning) return;
+         var link = TgProxy.TelegramLink();
+         if (link == null) { Toast("прокси ещё не создал настройки. запустите его один раз и попробуйте снова."); return; }
+         try
+@@ -676,7 +679,7 @@ public partial class MainWindow : Window
+         bool zNew = _zRel != null && Updater.IsNewer(_zRel.Version, localForUpdate);
+         bool tNew = _tRel != null && Updater.IsNewer(_tRel.Version, _s.TgVersion);
+         ZUpdBtn.IsEnabled = _zRel?.AssetUrl != null && (zNew || !ZapretEngine.IsInstalled);
+-        TUpdBtn.IsEnabled = _tRel?.AssetUrl != null && (tNew || !TgProxy.IsInstalled);
++        TUpdBtn.IsEnabled = !_tBusy && (!TgProxy.IsInstalled || _tRel?.AssetUrl != null && tNew);
+         ZUpdBtn.Content = ZapretEngine.IsInstalled ? (zNew ? "обновить" : "актуально") : "скачать";
+         TUpdBtn.Content = TgProxy.IsInstalled ? (tNew ? "обновить" : "актуально") : "скачать";
+         bool coresNew = UpdateCoreTexts();
+@@ -726,7 +729,8 @@ public partial class MainWindow : Window
+         try
+         {
+             var prog = new Progress<double>(v => ZUpdBar.Width = ((FrameworkElement)ZUpdBar.Parent).ActualWidth * v);
+-            await Updater.InstallZapretAsync(_zRel, prog, CancellationToken.None);
++            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
++            await Updater.InstallZapretAsync(_zRel, prog, timeout.Token);
+             LoadStrategies();
+             if (Updater.IsZapret2(_zRel.Version))
+             {
+@@ -817,27 +821,51 @@ public partial class MainWindow : Window
+         _s.Save();
+     }
+ 
++    private async Task<ReleaseInfo> DownloadTelegramProxyAsync(bool allowPinnedFallback)
++    {
++        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(90));
++        var release = _tRel ?? (allowPinnedFallback
++            ? await Updater.GetTgInstallReleaseAsync(limit.Token)
++            : await Updater.LatestTgAsync(limit.Token))
++            ?? throw new InvalidOperationException("github не вернул проверенную сборку telegram-прокси.");
++        var progress = new Progress<double>(value =>
++        {
++            TUpdBar.Width = TUpdBarHost.ActualWidth * Math.Clamp(value, 0, 1);
++            TSub.Text = Lc($"скачиваю telegram-прокси: {value:P0}");
++        });
++        TUpdBar.Width = 0;
++        TUpdBarHost.Visibility = Visibility.Visible;
++        try
++        {
++            await Updater.InstallTgAsync(release, progress, limit.Token);
++            _s.TgVersion = release.Version;
++            _s.Save();
++            return release;
++        }
++        finally { TUpdBarHost.Visibility = Visibility.Collapsed; }
++    }
++
+     private async void TUpdate_Click(object sender, RoutedEventArgs e)
+     {
+-        if (_tRel == null || _tBusy) return;
++        if (_tBusy || _exiting) return;
+         _tBusy = true;
+         TUpdBtn.IsEnabled = false;
+-        TUpdBarHost.Visibility = Visibility.Visible;
+         SetSpin(TSpin, true);
+         try
+         {
+-            var prog = new Progress<double>(v => TUpdBar.Width = ((FrameworkElement)TUpdBar.Parent).ActualWidth * v);
+-            await Updater.InstallTgAsync(_tRel, prog, CancellationToken.None);
+-            _s.TgVersion = _tRel.Version;
+-            _s.Save();
+-            Toast($"tgwsproxy обновлён до {_tRel.Version}.");
++            var release = await DownloadTelegramProxyAsync(allowPinnedFallback: !TgProxy.IsInstalled);
++            Toast($"telegram-прокси установлен: {release.Version}.");
++        }
++        catch (Exception ex)
++        {
++            Toast(ex is OperationCanceledException ? "скачивание telegram-прокси не завершилось вовремя."
++                : "не удалось скачать telegram-прокси: " + ex.Message);
++            Log.Write("обновление прокси: " + ex.Message);
+         }
+-        catch (Exception ex) { Toast("обновление не удалось: " + ex.Message); Log.Write("обновление прокси: " + ex); }
+         finally
+         {
+             _tBusy = false;
+             SetSpin(TSpin, false);
+-            TUpdBarHost.Visibility = Visibility.Collapsed;
+             UpdateVersionTexts();
+             await RefreshStatusAsync();
+         }
+diff --git a/src/app/obhod.csproj b/src/app/obhod.csproj
+index 43f6087..d6e9f9d 100644
+--- a/src/app/obhod.csproj
++++ b/src/app/obhod.csproj
+@@ -11,7 +11,7 @@
+     <ApplicationIcon>app.ico</ApplicationIcon>
+     <AssemblyName>obhod</AssemblyName>
+     <RootNamespace>Obhod</RootNamespace>
+-    <Version>1.2.0</Version>
++    <Version>1.2.1</Version>
+     <Authors>kirill2281338</Authors>
+     <Company>kirill2281338</Company>
+     <Copyright>Copyright (c) 2026 kirill2281338</Copyright>
