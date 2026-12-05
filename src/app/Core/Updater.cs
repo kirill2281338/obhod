@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -70,42 +71,46 @@ public static class Updater
     {
         try
         {
-            return await Retry(() => LatestFromApi(ZapretRepo, n => n.StartsWith("zapret-discord-youtube-", StringComparison.OrdinalIgnoreCase) &&
-                            n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase), ct));
+            var release = await LatestFromApi(ZapretRepo,
+                n => n.StartsWith("zapret-discord-youtube-", StringComparison.OrdinalIgnoreCase)
+                  && n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase), ct);
+            if (release is { AssetUrl: not null, Digest: not null } && IsZapret2(release.Version))
+                return release;
+            Log.Write("github не вернул проверяемую версию запрета 2.0. используется закреплённый комплект.");
         }
-        catch (Exception ex)
-        {
-            Log.Write("github api (запрет) недоступен, пробую version.txt: " + ex.Message);
-        }
-        try
-        {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(15));
-            var v = (await Http.GetStringAsync($"https://raw.githubusercontent.com/{ZapretRepo}/main/.service/version.txt", cts.Token)).Trim();
-            return new ReleaseInfo(v, $"https://github.com/{ZapretRepo}/releases/download/{v}/zapret-discord-youtube-{v}.zip",
-                $"https://github.com/{ZapretRepo}/releases/tag/{v}");
-        }
-        catch (Exception ex)
-        {
-            Log.Write("не удалось узнать версию запрета: " + ex.Message);
-            return null;
-        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) { Log.Write("не удалось проверить версию запрета 2.0: " + ex.Message); }
+        return InitialZapret2;
     }
+
+    private const string TgWindowsAsset = "TgWsProxy_windows.exe";
+    private static readonly ReleaseInfo InitialTg = new("1.12.0",
+        $"https://github.com/{TgRepo}/releases/download/v1.12.0/{TgWindowsAsset}",
+        $"https://github.com/{TgRepo}/releases/tag/v1.12.0",
+        "sha256:859575ced24c65fadfa189bef8c75611f3f0a149633e553320434625fa84d67a");
 
     public static async Task<ReleaseInfo?> LatestTgAsync(CancellationToken ct = default)
     {
         try
         {
-            return await Retry(() => LatestFromApi(TgRepo,
-                n => n.Equals("TgWsProxy_windows.exe", StringComparison.OrdinalIgnoreCase) ||
-                     (n.Contains("windows", StringComparison.OrdinalIgnoreCase) && n.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)), ct));
+            var rel = await LatestFromApi(TgRepo, n => n.Equals(TgWindowsAsset, StringComparison.Ordinal), ct);
+            if (rel is { AssetUrl: not null, Digest: not null } &&
+                IsExpectedTgAsset(rel)) return rel;
+            Log.Write("в релизе tgwsproxy нет проверяемой сборки для windows x64.");
         }
-        catch (Exception ex)
-        {
-            Log.Write("не удалось узнать версию tgwsproxy: " + ex.Message);
-            return null;
-        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) { Log.Write("не удалось узнать версию tgwsproxy: " + ex.Message); }
+        return null;
     }
+
+    public static async Task<ReleaseInfo> GetTgInstallReleaseAsync(CancellationToken ct) =>
+        await LatestTgAsync(ct) ?? InitialTg;
+
+    private static bool IsExpectedTgAsset(ReleaseInfo rel) =>
+        Version.TryParse(rel.Version, out _) &&
+        string.Equals(rel.AssetUrl, $"https://github.com/{TgRepo}/releases/download/v{rel.Version}/{TgWindowsAsset}", StringComparison.Ordinal) &&
+        rel.Digest is { Length: 71 } digest && digest.StartsWith("sha256:", StringComparison.Ordinal) &&
+        digest[7..].All(Uri.IsHexDigit);
 
     public static bool IsNewer(string? remote, string? local)
     {
@@ -145,9 +150,6 @@ public static class Updater
     // Versions used on initial installation; subsequent updates are offered from the latest GitHub release.
     public static ReleaseInfo InitialZapret2 { get; } = FlowsealPackage("2.0.0",
         "d684dd566ff286a4c4fc5615e06455058859f01e98142e2853468a9509ac3d70");
-    public static ReleaseInfo LegacyZapret { get; } = FlowsealPackage("1.10.4",
-        "291af673bd0238506f9548e0e94ca0abf244000f4c9a06960544fb01c5f97b34");
-
     private static ReleaseInfo FlowsealPackage(string version, string digest) => new(version,
         $"https://github.com/{ZapretRepo}/releases/download/{version}/zapret-discord-youtube-{version}.zip",
         $"https://github.com/{ZapretRepo}/releases/tag/{version}", "sha256:" + digest);
@@ -180,18 +182,35 @@ public static class Updater
 
     public static async Task InstallTgAsync(ReleaseInfo rel, IProgress<double>? progress, CancellationToken ct)
     {
-        if (rel.AssetUrl == null) throw new InvalidOperationException("в релизе нет tgwsproxy_windows.exe.");
+        if (!IsExpectedTgAsset(rel)) throw new InvalidDataException("в релизе нет проверенной сборки прокси для windows x64.");
         Paths.Ensure();
         Directory.CreateDirectory(Paths.TgDir);
-        var tmp = Path.Combine(Paths.TempDir, "TgWsProxy_windows.exe.download");
-        await Retry(async () => { await Download(rel.AssetUrl, tmp, progress, ct); return true; });
-        bool wasRunning = TgProxy.IsRunning;
-        await TgProxy.StopAsync();
-        await Task.Delay(300, ct);
-        File.Move(tmp, Paths.TgExe, true);
-        try { File.WriteAllText(Path.Combine(Paths.TgDir, "version.txt"), rel.Version); } catch { }
-        Log.Write($"tgwsproxy обновлён до {rel.Version}");
-        if (wasRunning) await TgProxy.StartAsync();
+        // Keep the installed version intact until the new executable is fully verified.
+        var tmp = Path.Combine(Paths.TempDir, $"tg-{Guid.NewGuid():N}.download");
+        try
+        {
+            await Download(rel.AssetUrl!, tmp, progress, ct);
+            byte[] hash;
+            await using (var file = File.OpenRead(tmp))
+                hash = await SHA256.HashDataAsync(file, ct);
+            if (!CryptographicOperations.FixedTimeEquals(hash, Convert.FromHexString(rel.Digest![7..])))
+                throw new InvalidDataException("контрольная сумма telegram-прокси не совпала.");
+
+            ct.ThrowIfCancellationRequested();
+            bool wasRunning = TgProxy.IsRunning;
+            if (wasRunning) await TgProxy.StopAsync();
+            try { File.Move(tmp, Paths.TgExe, overwrite: true); }
+            catch
+            {
+                if (wasRunning && TgProxy.IsInstalled) await TgProxy.StartAsync();
+                throw;
+            }
+            try { File.WriteAllText(Path.Combine(Paths.TgDir, "version.txt"), rel.Version); } catch { }
+            Log.Write($"tgwsproxy обновлён до {rel.Version}");
+            if (wasRunning && await TgProxy.StartAsync() is string error)
+                throw new InvalidOperationException(error);
+        }
+        finally { TryDeleteFile(tmp); }
     }
 
     private static void TryDelete(string dir) { try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { } }

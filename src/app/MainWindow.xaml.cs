@@ -78,32 +78,18 @@ public partial class MainWindow : Window
         ZSub.Text = Lc("подготавливаю инструменты…");
         try
         {
-            await Task.Run(() =>
-            {
-                Paths.Ensure();
-                Updater.ImportLocalZapret();
-                Updater.ImportLocalTg(_s);
-            });
+            Paths.Ensure();
 
             if (!ZapretEngine.IsZapret2Installed)
             {
                 ZSub.Text = Lc("скачиваю запрет 2.0 с github…");
-                try { await Updater.InstallZapretAsync(Updater.InitialZapret2, null, CancellationToken.None); }
-                catch (Exception ex) { Log.Write("подготовка запрета 2.0: " + ex.Message); }
-            }
-            if (!File.Exists(Paths.Winws))
-            {
-                try { await Updater.InstallZapretAsync(Updater.LegacyZapret, null, CancellationToken.None); }
-                catch (Exception ex) { Log.Write("подготовка резервного запрета 1.x: " + ex.Message); }
-            }
-            if (!TgProxy.IsInstalled)
-            {
-                TSub.Text = Lc("скачиваю tgwsproxy с github…");
-                var rel = await Updater.LatestTgAsync();
-                if (rel != null)
+                _zRel = Updater.InitialZapret2;
+                using var prepareTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+                try { await Updater.InstallZapretAsync(Updater.InitialZapret2, null, prepareTimeout.Token); }
+                catch (Exception ex)
                 {
-                    await Updater.InstallTgAsync(rel, null, CancellationToken.None);
-                    _s.TgVersion = rel.Version;
+                    Log.Write("подготовка запрета 2.0: " + ex.Message);
+                    Toast("не удалось скачать запрет 2.0. повторите во вкладке «обновления».");
                 }
             }
             _s.TgVersion ??= TgProxy.VersionFromLog();
@@ -136,9 +122,6 @@ public partial class MainWindow : Window
         await StartNetworkMonitoringAsync();
         if (_exiting) return;
 
-        if (_s.AutoStartTg && TgProxy.IsInstalled && !TgProxy.IsRunning)
-            _ = SetTgAsync(true);
-
         if (_s.EnabledServices.Contains("discord")) await FixIpBlocksAsync();
         if (_exiting) return;
 
@@ -148,6 +131,8 @@ public partial class MainWindow : Window
             else await SetZapretAsync(true);
         }
 
+        if (!_exiting && _s.AutoStartTg && !TgProxy.IsRunning)
+            _ = SetTgAsync(true, quiet: true);
         if (!_exiting && _s.CheckUpdatesOnStart) _ = CheckUpdatesAsync(silent: true);
     }
 
@@ -292,6 +277,8 @@ public partial class MainWindow : Window
         SetSpin(ZSpin, true);
 
         var ordered = StrategyPicker.Order(_strategies, _s).ToList();
+        if (!forcePerfect && !full && Selected?.IsZapret2 == true)
+            ordered = ordered.OrderByDescending(x => x.IsZapret2).ToList();
         int? stopAt = null;
         if (!full)
         {
@@ -581,18 +568,24 @@ public partial class MainWindow : Window
         await SetTgAsync(want);
     }
 
-    private async Task SetTgAsync(bool on)
+    private async Task SetTgAsync(bool on, bool quiet = false)
     {
-        if (_tBusy) return;
+        if (_tBusy || _exiting) return;
         _tBusy = true;
         SetSpin(TSpin, true);
         try
         {
             if (on)
             {
+                if (!TgProxy.IsInstalled)
+                {
+                    TSub.Text = Lc("скачиваю telegram-прокси с github…");
+                    await DownloadTelegramProxyAsync(allowPinnedFallback: true);
+                }
+                if (_exiting) return;
                 TSub.Text = Lc("запускаю прокси…");
                 var err = await TgProxy.StartAsync();
-                if (err != null) { Toast(err); Log.Write(err); }
+                if (err != null) { if (!quiet) Toast(err); Log.Write(err); }
                 else Log.Write("telegram-прокси включён");
             }
             else
@@ -601,17 +594,27 @@ public partial class MainWindow : Window
                 Log.Write("telegram-прокси выключен");
             }
         }
+        catch (Exception ex)
+        {
+            Log.Write("telegram-прокси: " + ex.Message);
+            if (!quiet && !_exiting) Toast(ex is OperationCanceledException
+                ? "скачивание telegram-прокси не завершилось вовремя. попробуйте ещё раз."
+                : "не удалось запустить telegram-прокси: " + ex.Message);
+        }
         finally
         {
             _tBusy = false;
             SetSpin(TSpin, false);
+            UpdateVersionTexts();
             await RefreshStatusAsync();
         }
     }
 
     private async void TgLink_Click(object sender, RoutedEventArgs e)
     {
+        if (_tBusy) { Toast("подождите, telegram-прокси ещё запускается."); return; }
         if (!TgProxy.IsRunning) await SetTgAsync(true);
+        if (_exiting || !TgProxy.IsRunning) return;
         var link = TgProxy.TelegramLink();
         if (link == null) { Toast("прокси ещё не создал настройки. запустите его один раз и попробуйте снова."); return; }
         try
@@ -676,7 +679,7 @@ public partial class MainWindow : Window
         bool zNew = _zRel != null && Updater.IsNewer(_zRel.Version, localForUpdate);
         bool tNew = _tRel != null && Updater.IsNewer(_tRel.Version, _s.TgVersion);
         ZUpdBtn.IsEnabled = _zRel?.AssetUrl != null && (zNew || !ZapretEngine.IsInstalled);
-        TUpdBtn.IsEnabled = _tRel?.AssetUrl != null && (tNew || !TgProxy.IsInstalled);
+        TUpdBtn.IsEnabled = !_tBusy && (!TgProxy.IsInstalled || _tRel?.AssetUrl != null && tNew);
         ZUpdBtn.Content = ZapretEngine.IsInstalled ? (zNew ? "обновить" : "актуально") : "скачать";
         TUpdBtn.Content = TgProxy.IsInstalled ? (tNew ? "обновить" : "актуально") : "скачать";
         bool coresNew = UpdateCoreTexts();
@@ -726,7 +729,8 @@ public partial class MainWindow : Window
         try
         {
             var prog = new Progress<double>(v => ZUpdBar.Width = ((FrameworkElement)ZUpdBar.Parent).ActualWidth * v);
-            await Updater.InstallZapretAsync(_zRel, prog, CancellationToken.None);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+            await Updater.InstallZapretAsync(_zRel, prog, timeout.Token);
             LoadStrategies();
             if (Updater.IsZapret2(_zRel.Version))
             {
@@ -817,27 +821,51 @@ public partial class MainWindow : Window
         _s.Save();
     }
 
+    private async Task<ReleaseInfo> DownloadTelegramProxyAsync(bool allowPinnedFallback)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var release = _tRel ?? (allowPinnedFallback
+            ? await Updater.GetTgInstallReleaseAsync(limit.Token)
+            : await Updater.LatestTgAsync(limit.Token))
+            ?? throw new InvalidOperationException("github не вернул проверенную сборку telegram-прокси.");
+        var progress = new Progress<double>(value =>
+        {
+            TUpdBar.Width = TUpdBarHost.ActualWidth * Math.Clamp(value, 0, 1);
+            TSub.Text = Lc($"скачиваю telegram-прокси: {value:P0}");
+        });
+        TUpdBar.Width = 0;
+        TUpdBarHost.Visibility = Visibility.Visible;
+        try
+        {
+            await Updater.InstallTgAsync(release, progress, limit.Token);
+            _s.TgVersion = release.Version;
+            _s.Save();
+            return release;
+        }
+        finally { TUpdBarHost.Visibility = Visibility.Collapsed; }
+    }
+
     private async void TUpdate_Click(object sender, RoutedEventArgs e)
     {
-        if (_tRel == null || _tBusy) return;
+        if (_tBusy || _exiting) return;
         _tBusy = true;
         TUpdBtn.IsEnabled = false;
-        TUpdBarHost.Visibility = Visibility.Visible;
         SetSpin(TSpin, true);
         try
         {
-            var prog = new Progress<double>(v => TUpdBar.Width = ((FrameworkElement)TUpdBar.Parent).ActualWidth * v);
-            await Updater.InstallTgAsync(_tRel, prog, CancellationToken.None);
-            _s.TgVersion = _tRel.Version;
-            _s.Save();
-            Toast($"tgwsproxy обновлён до {_tRel.Version}.");
+            var release = await DownloadTelegramProxyAsync(allowPinnedFallback: !TgProxy.IsInstalled);
+            Toast($"telegram-прокси установлен: {release.Version}.");
         }
-        catch (Exception ex) { Toast("обновление не удалось: " + ex.Message); Log.Write("обновление прокси: " + ex); }
+        catch (Exception ex)
+        {
+            Toast(ex is OperationCanceledException ? "скачивание telegram-прокси не завершилось вовремя."
+                : "не удалось скачать telegram-прокси: " + ex.Message);
+            Log.Write("обновление прокси: " + ex.Message);
+        }
         finally
         {
             _tBusy = false;
             SetSpin(TSpin, false);
-            TUpdBarHost.Visibility = Visibility.Collapsed;
             UpdateVersionTexts();
             await RefreshStatusAsync();
         }

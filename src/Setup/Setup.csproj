@@ -10,7 +10,7 @@
     <RootNamespace>ObhodSetup</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.2.0</Version>
+    <Version>1.2.1</Version>
     <Authors>kirill2281338</Authors>
     <Company>kirill2281338</Company>
     <Copyright>Copyright (c) 2026 kirill2281338</Copyright>

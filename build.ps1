@@ -1,16 +1,6 @@
 ﻿# Сборка «обход»: программа + установщик.
-# Пример: .\build.ps1 -ZapretDir "C:\path\to\zapret-discord-youtube-1.10.4"
-param(
-    [string]$ZapretDir
-)
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
-if ($ZapretDir) {
-    $ZapretDir = (Resolve-Path -LiteralPath $ZapretDir).ProviderPath
-    if (-not (Test-Path -LiteralPath (Join-Path $ZapretDir 'bin\winws.exe') -PathType Leaf)) {
-        throw 'Не найден bin\winws.exe в указанном комплекте Flowseal.'
-    }
-}
 
 # 1. программа (нужна .NET 10 Desktop Runtime на компьютере пользователя; установщик докачает её сам)
 Push-Location "$root\src\app"
@@ -19,7 +9,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Сборка приложения завершилась с кодом $LASTEXITCODE." }
 } finally { Pop-Location }
 
-# 2. содержимое установщика: app\obhod.exe и data\zapret\ (без результатов тестов)
+# 2. в установщике только app\obhod.exe; компоненты загружаются отдельно.
 $stage = "$root\publish\payload"
 if (Test-Path -LiteralPath $stage) {
     $resolvedStage = Get-Item -LiteralPath $stage -Force
@@ -30,11 +20,6 @@ if (Test-Path -LiteralPath $stage) {
 }
 New-Item -ItemType Directory -Force "$stage\app" | Out-Null
 Copy-Item "$root\publish\app\obhod.exe" "$stage\app\"
-if ($ZapretDir) {
-    New-Item -ItemType Directory -Force "$stage\data\zapret" | Out-Null
-    robocopy $ZapretDir "$stage\data\zapret" /E /XD "test results" /NFL /NDL /NJH /NJS /NP | Out-Null
-    if ($LASTEXITCODE -ge 8) { throw "Копирование комплекта Flowseal завершилось с кодом $LASTEXITCODE." }
-}
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = "$root\src\Setup\payload.zip"
 if (Test-Path $zip) { Remove-Item $zip }
