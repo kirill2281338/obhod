@@ -1,0 +1,107 @@
+name: Import and publish Obhod 1.2.1
+on:
+  push:
+    branches: [prepare-v1.2.1]
+    paths: [.github/workflows/import-v121.yml]
+permissions: {}
+concurrency: obhod-v121-import
+jobs:
+  import:
+    if: github.repository == 'kirill2281338/obhod'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      source: ${{ steps.import.outputs.source }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: import
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=3571d8109ed1d681a25ed9dc99d9de549a6a9cd2
+          [[ $(git rev-parse origin/main) == "$base" ]]
+          cp obhod-v1.2.1-review.patch "$RUNNER_TEMP/obhod.patch"
+          echo "47720104609fb1f986429d7a813e0358f7fa50a24add8b254a4b9ccabf7a6955  $RUNNER_TEMP/obhod.patch" | sha256sum --check
+          git switch --detach "$base"
+          git apply --check "$RUNNER_TEMP/obhod.patch"
+          git apply --index "$RUNNER_TEMP/obhod.patch"
+          git diff --cached --check
+          test ! -f AGENTS.md
+          grep -F '<Version>1.2.1</Version>' src/app/obhod.csproj
+          git -c user.name=kirill2281338 -c user.email=348701319+kirill2281338@users.noreply.github.com commit -m 'Prepare Obhod 1.2.1 with bounded Zapret setup and in-app Telegram download'
+          git push origin HEAD:refs/heads/release/v1.2.1
+          echo "source=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  build:
+    needs: import
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.import.outputs.source }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - shell: pwsh
+        run: |
+          dotnet run --project tests/ZapretStrategies -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/AppUpdater -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./build.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $selftest = Start-Process -FilePath (Resolve-Path publish/setup/obhod-setup.exe).Path -ArgumentList "/selftest" -Wait -PassThru
+          if ($selftest.ExitCode -ne 0) { exit $selftest.ExitCode }
+          New-Item -ItemType Directory -Path release-assets | Out-Null
+          Copy-Item publish/setup/obhod-setup.exe release-assets/
+          Copy-Item docs/RELEASE_v1.2.1.md release-assets/notes.md
+          $hash = (Get-FileHash release-assets/obhod-setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Path release-assets/SHA256SUMS.txt -Encoding ASCII -Value "$hash  obhod-setup.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-installer
+          path: release-assets/
+          if-no-files-found: error
+  publish:
+    needs: [import, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.import.outputs.source }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-installer
+          path: release-assets
+      - shell: bash
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          tag=v1.2.1
+          sha=$(git rev-parse HEAD)
+          [[ $(git rev-parse origin/main) == 3571d8109ed1d681a25ed9dc99d9de549a6a9cd2 ]]
+          sha256sum --check SHA256SUMS.txt
+          refs=$(gh api "repos/$repo/git/matching-refs/tags/$tag")
+          jq -e --arg ref "refs/tags/$tag" 'all(.[]; .ref != $ref)' <<< "$refs" >/dev/null
+          releases=$(gh api --paginate --slurp "repos/$repo/releases?per_page=100")
+          jq -e --arg tag "$tag" 'all(.[][]; .tag_name != $tag)' <<< "$releases" >/dev/null
+          latest=$(jq -r '.[][] | select((.draft or .prerelease) | not) | .tag_name | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))' <<< "$releases" | sort -V | tail -n 1)
+          if [[ -n "$latest" && "$(printf '%s\n' "$tag" "$latest" | sort -V | tail -n 1)" != "$tag" ]]; then exit 1; fi
+          gh release create "$tag" --repo "$repo" --target "$sha" --draft --title 'обход 1.2.1' --notes-file notes.md obhod-setup.exe SHA256SUMS.txt
+          id=$(gh release view "$tag" --repo "$repo" --json databaseId --jq '.databaseId')
+          digest=$(cut -d' ' -f1 SHA256SUMS.txt)
+          gh api "repos/$repo/releases/$id" | jq -e --arg sha "$sha" --arg digest "sha256:$digest" '.draft and .target_commitish == $sha and ([.assets[] | select(.name == "obhod-setup.exe" and .state == "uploaded" and .digest == $digest)] | length == 1)' >/dev/null
+          git push origin HEAD:refs/heads/main
+          gh release edit "$tag" --repo "$repo" --draft=false --latest
+          gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease,url | jq -e 'if (.isDraft or .isPrerelease) then false else .url end'
